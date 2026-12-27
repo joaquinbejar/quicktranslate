@@ -54,6 +54,18 @@ The version comes from the latest git tag, and the menu shows it together with t
 
 Builds are signed ad hoc by default, so macOS may ask for Accessibility again after each install. To avoid it, sign with your own certificate: put `SIGN_IDENTITY = Developer ID Application: Name (TEAMID)` in a `local.mk` file, which git ignores.
 
+GitHub releases are signed and notarized when the repository has these Actions secrets; without any of them they are signed ad hoc:
+
+| Secret | Value |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | Developer ID Application certificate and private key, exported as `.p12` and encoded in base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of the `.p12` |
+| `APPLE_ID` | Email of the Apple developer account |
+| `APPLE_TEAM_ID` | Team ID, shown in parentheses in the certificate name |
+| `APPLE_APP_PASSWORD` | App-specific password from [account.apple.com](https://account.apple.com) |
+
+To test them without publishing, run the **Release** workflow by hand from the Actions tab.
+
 ## Getting Started
 
 ### 1. Grant Accessibility permission
