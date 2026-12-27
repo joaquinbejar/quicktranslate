@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-27
+
 ### Added
-- GitHub releases are signed and notarized when the signing secrets are set.
+- GitHub releases are signed with a Developer ID certificate and notarized by Apple.
 
 ## [0.3.10] - 2026-12-27
 
