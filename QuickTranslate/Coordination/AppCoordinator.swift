@@ -95,69 +95,48 @@ final class AppCoordinator: ObservableObject {
         }
 
         isTranslating = true
+        defer { isTranslating = false }
         lastError = nil
         logger.info("Starting translation to \(targetLanguage.displayName) via \(self.preferences.selectedProvider.displayName)")
 
         do {
-            // 1. Save current clipboard
-            let savedClipboard = clipboard.save()
-            let changeCountBefore = clipboard.changeCount
+            let sourceApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
 
-            // 2. Wait until the user physically releases the hotkey modifiers.
+            // 1. Wait until the user physically releases the hotkey modifiers.
             //    Posting Cmd+C while Shift is still held makes the target app
             //    receive Cmd+Shift+C, which is not "Copy" in most apps.
             await waitForModifiersReleased(timeout: 2.0)
 
-            // 3. Simulate Cmd+C to copy selected text
-            simulateCopy()
-
-            // 4. Wait for the target app to actually write to the pasteboard.
-            //    The change count is the only reliable signal: it moves even when
-            //    the copied text is identical to what was already on the clipboard.
-            let copied = await clipboard.waitForChange(since: changeCountBefore, timeout: 1.0)
-
-            // 5. Read the clipboard
-            guard copied, let selectedText = clipboard.read(), !selectedText.isEmpty else {
-                logger.warning("No text selected (pasteboard changed: \(copied))")
-                clipboard.restore(savedClipboard)
+            // 2. Copy the selection, then put the user's clipboard back right away:
+            //    the translation can take long, or fail.
+            guard let selectedText = await captureSelection() else {
                 showHUD(text: "No text selected", isError: true)
-                isTranslating = false
                 return
             }
 
             logger.info("Captured text (\(selectedText.count) chars)")
 
-            // 6. Translate using the default provider, falling back to backups
+            // 3. Translate using the default provider, falling back to backups
             let translator = buildTranslator()
             let request = TranslationRequest(sourceText: selectedText, targetLanguage: targetLanguage)
             let result = try await translator.translate(request)
 
             logger.info("Translation complete")
 
-            switch targetLanguage {
-            case .english:
-                // In-place replacement: paste translated text over selection
-                clipboard.write(result.translatedText)
-                simulatePaste()
+            // 4. Deliver it. Never paste into an app the user switched to meanwhile.
+            await waitForModifiersReleased(timeout: 2.0)
+            let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == sourceApp
 
-                // Wait for paste to complete, then restore original clipboard (200 milliseconds)
-                try await Task.sleep(nanoseconds: 200_000_000)
-                clipboard.restore(savedClipboard)
-
-                let preview = String(result.translatedText.prefix(80))
-                showHUD(text: preview, isError: false)
-
-            case .spanish:
-                // Popup display: show translation without modifying original text
-                clipboard.restore(savedClipboard)
-
+            if targetLanguage == .english, sameApp {
+                await pasteOverSelection(result.translatedText)
+                showHUD(text: String(result.translatedText.prefix(80)), isError: false)
+            } else {
                 TranslationPopup.show(
                     originalText: selectedText,
                     translatedText: result.translatedText,
                     targetLanguage: targetLanguage.displayName
                 )
             }
-
         } catch let error as TranslationError {
             let message = error.errorDescription ?? "Unknown translation error"
             logger.error("Translation error: \(message)")
@@ -169,8 +148,42 @@ final class AppCoordinator: ObservableObject {
             lastError = message
             showHUD(text: message, isError: true)
         }
+    }
 
-        isTranslating = false
+    /// Copies the current selection and restores the user's clipboard.
+    ///
+    /// - Returns: The selected text, or `nil` if nothing translatable is selected.
+    private func captureSelection() async -> String? {
+        let savedClipboard = clipboard.save()
+        let changeCountBefore = clipboard.changeCount
+        simulateCopy()
+
+        // The change count is the only reliable signal: it moves even when the
+        // copied text is identical to what was already on the clipboard.
+        guard await clipboard.waitForChange(since: changeCountBefore, timeout: 1.0) else {
+            logger.warning("No text selected (pasteboard unchanged)")
+            return nil
+        }
+        let text = await clipboard.readCopiedText(timeout: 0.3)
+        clipboard.restore(savedClipboard, ifUnchangedSince: clipboard.changeCount)
+
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            logger.warning("Selection has no text")
+            return nil
+        }
+        return text
+    }
+
+    /// Pastes text over the selection of the frontmost app, then restores the clipboard.
+    private func pasteOverSelection(_ text: String) async {
+        let savedClipboard = clipboard.save()
+        clipboard.write(text)
+        let changeCountAfterWrite = clipboard.changeCount
+        simulatePaste()
+
+        // Slow apps read the clipboard late; restoring too soon would paste the old content.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        clipboard.restore(savedClipboard, ifUnchangedSince: changeCountAfterWrite)
     }
 
     // MARK: - CGEvent Simulation
