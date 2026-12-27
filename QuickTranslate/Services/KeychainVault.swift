@@ -9,6 +9,8 @@ enum KeychainError: Error, LocalizedError {
     case retrieveFailed(OSStatus)
     /// Failed to delete the API key from the Keychain.
     case deleteFailed(OSStatus)
+    /// The key was written, but this build of the app is not allowed to read it.
+    case notReadable
     /// The Keychain returned data in an unexpected format.
     case unexpectedData
 
@@ -20,6 +22,8 @@ enum KeychainError: Error, LocalizedError {
             return "Keychain retrieve failed with status \(status)"
         case .deleteFailed(let status):
             return "Keychain delete failed with status \(status)"
+        case .notReadable:
+            return "Another version of QuickTranslate owns this key. Delete it in Keychain Access and save it again."
         case .unexpectedData:
             return "Keychain returned unexpected data"
         }
@@ -66,6 +70,12 @@ final class KeychainVault: Sendable {
         }
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status)
+        }
+
+        // Updating an item created by a differently signed build can succeed without
+        // giving this one access to it, so confirm the key can be used.
+        guard (try? retrieve()) == apiKey else {
+            throw KeychainError.notReadable
         }
     }
 

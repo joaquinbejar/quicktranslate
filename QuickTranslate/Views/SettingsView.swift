@@ -376,13 +376,14 @@ struct SettingsView: View {
         let provider = editingProvider
         let host = preferences.resolvedOllamaHost
         let typedKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = typedKey.isEmpty && provider.requiresApiKey ? (try? currentVault.retrieve()) : typedKey
         let source = provider == .ollama ? host : provider.displayName
 
         modelsTask = Task { @MainActor in
             let result: Result<[String], Error>
             do {
                 result = .success(try await LLMTranslator.fetchModels(
-                    provider: provider, apiKey: typedKey, ollamaHost: host
+                    provider: provider, apiKey: apiKey, ollamaHost: host
                 ))
             } catch {
                 result = .failure(error)

@@ -70,11 +70,12 @@ struct MenuBarView: View {
 
             // API Key status (Ollama runs locally and has no key)
             if preferences.selectedProvider.requiresApiKey {
+                let status = apiKeyStatus // Reads the Keychain, so only once
                 HStack(spacing: 4) {
                     Text("API Key:")
                         .foregroundColor(.secondary)
-                    Text(apiKeyStatus.text)
-                        .foregroundColor(apiKeyStatus.color)
+                    Text(status.text)
+                        .foregroundColor(status.color)
                 }
                 .font(.subheadline)
             } else {
