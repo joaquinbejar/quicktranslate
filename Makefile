@@ -20,8 +20,10 @@ BUILD_NUMBER ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
 GIT_COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 # Ad-hoc by default. Ad-hoc builds change identity every time, so macOS asks for
-# Accessibility again after each install; a real certificate avoids it:
-#   make install SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"
+# Accessibility and Keychain access again after each install. A real certificate
+# avoids it; set it in local.mk (ignored by git):
+#   SIGN_IDENTITY = Developer ID Application: Name (TEAMID)
+-include local.mk
 SIGN_IDENTITY ?= -
 BUILD_DATE   := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_DIR    := .build/release

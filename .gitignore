@@ -31,3 +31,6 @@ Package.resolved
 # IDE
 .idea/
 .vscode/
+
+# Local build settings (signing identity)
+local.mk

@@ -52,7 +52,7 @@ Then open the DMG and drag **QuickTranslate.app** to **Applications**.
 
 The version comes from the latest git tag, and the menu shows it together with the exact commit.
 
-Builds are signed ad hoc by default, so macOS may ask for Accessibility again after each install. To avoid it, sign with your own certificate: `make install SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"`.
+Builds are signed ad hoc by default, so macOS may ask for Accessibility again after each install. To avoid it, sign with your own certificate: put `SIGN_IDENTITY = Developer ID Application: Name (TEAMID)` in a `local.mk` file, which git ignores.
 
 ## Getting Started
 
@@ -65,7 +65,7 @@ On first launch, the app will prompt you to grant Accessibility permission in **
 Click the globe icon in the menu bar → **Settings...** and choose a provider:
 
 - **OpenAI, Gemini, Claude, DeepL**: paste the API key, **Test** it and **Save**. Claude keys that are not scoped to a workspace also need the workspace ID.
-- **Ollama**: enter the server address, for example `http://192.168.1.10:11434`, and pick a model. Plain `http` only works on local network addresses; use `https` for any other host.
+- **Ollama**: enter the server address, for example `http://192.168.1.10:11434`, and pick a model. Plain `http` also works outside your local network, but then the text travels unencrypted unless you use a VPN such as Tailscale.
 
 **Set as Default** chooses the provider tried first, and **Use as backup** adds others.
 

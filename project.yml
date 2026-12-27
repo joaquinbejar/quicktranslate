@@ -38,7 +38,8 @@ targets:
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
         NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
+          # Ollama may run on any host over plain http; cloud providers always use https.
+          NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: QuickTranslate connects to an Ollama server on your local network to translate text.
 
   QuickTranslateTests:
