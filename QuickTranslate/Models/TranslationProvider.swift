@@ -6,6 +6,7 @@ enum TranslationProvider: String, CaseIterable, Codable, Sendable {
     case gemini
     case claude
     case deepl
+    case ollama
 
     /// Human-readable display name.
     var displayName: String {
@@ -14,31 +15,46 @@ enum TranslationProvider: String, CaseIterable, Codable, Sendable {
         case .gemini: return "Google Gemini"
         case .claude: return "Anthropic Claude"
         case .deepl: return "DeepL"
+        case .ollama: return "Ollama"
         }
     }
 
     /// Available models for this provider.
+    ///
+    /// For providers with `hasDynamicModels` the real list is fetched from the API;
+    /// these entries are only the offline fallback.
     var models: [String] {
         switch self {
         case .openai:
-            return [
-                "gpt-4o-mini", "gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo",
-                "o3-mini", "o1", "o1-mini",
-            ]
+            return ["gpt-5-mini", "gpt-5", "gpt-5-nano", "gpt-4.1-mini", "gpt-4.1"]
         case .gemini:
-            return [
-                "gemini-2.5-flash", "gemini-2.5-pro",
-                "gemini-2.0-flash-lite",
-                "gemini-1.5-flash", "gemini-1.5-pro",
-            ]
+            return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
         case .claude:
+            // Fixed list: user-scoped keys (sk-ant-usr-) cannot call GET /v1/models.
             return [
-                "claude-sonnet-4-20250514", "claude-3-5-sonnet-latest",
-                "claude-3-5-haiku-latest", "claude-3-opus-latest",
+                "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2",
+                // Previous generation, still served.
+                "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1",
             ]
         case .deepl:
             return ["default"]
+        case .ollama:
+            return ["muse-glimmer:30b-mlx"]
         }
+    }
+
+    /// Whether the model list is fetched from the provider at runtime instead of fixed.
+    /// Any stored model name is accepted for these providers.
+    var hasDynamicModels: Bool {
+        switch self {
+        case .openai, .gemini, .ollama: return true
+        case .claude, .deepl: return false
+        }
+    }
+
+    /// Whether this provider needs an API key stored in the Keychain.
+    var requiresApiKey: Bool {
+        self != .ollama
     }
 
     /// The default model for this provider.
@@ -73,6 +89,9 @@ enum TranslationProvider: String, CaseIterable, Codable, Sendable {
             return URL(string: "https://api.anthropic.com/v1/messages")!
         case .deepl:
             return URL(string: "https://api-free.deepl.com/v2/translate")!
+        case .ollama:
+            // The real host comes from `UserPreferences.ollamaHost`.
+            return URL(string: "http://localhost:11434/api/chat")!
         }
     }
 
@@ -83,6 +102,7 @@ enum TranslationProvider: String, CaseIterable, Codable, Sendable {
         case .gemini: return "https://aistudio.google.com/apikey"
         case .claude: return "https://console.anthropic.com/settings/keys"
         case .deepl: return "https://www.deepl.com/pro-api"
+        case .ollama: return "https://ollama.com/download"
         }
     }
 }

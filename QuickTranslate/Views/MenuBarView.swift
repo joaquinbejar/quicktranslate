@@ -4,13 +4,21 @@ import SwiftUI
 struct MenuBarView: View {
     @ObservedObject var coordinator: AppCoordinator
     @ObservedObject var preferences: UserPreferences
-    @State private var showSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             // Header
-            Text("QuickTranslate")
-                .font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("QuickTranslate")
+                    .font(.headline)
+                Text("v\(AppVersion.version) (\(AppVersion.build))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Text(AppVersion.gitDescribe + (AppVersion.buildDate.isEmpty ? "" : " · \(AppVersion.buildDate)"))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
                 .padding(.bottom, 2)
 
             // Status
@@ -30,6 +38,19 @@ struct MenuBarView: View {
             }
             .font(.subheadline)
 
+            // Last error, in full: the HUD disappears before a long one can be read
+            if let lastError = coordinator.lastError {
+                ForEach(Array(lastError.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                    Text(line.count > 90 ? line.prefix(90) + "…" : line)
+                        .foregroundColor(.red)
+                }
+                .font(.subheadline)
+                Button("Copy Last Error") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(lastError, forType: .string)
+                }
+            }
+
             // Provider info
             HStack(spacing: 4) {
                 Text("Provider:")
@@ -47,25 +68,40 @@ struct MenuBarView: View {
                 .font(.subheadline)
             }
 
-            // API Key status
-            HStack(spacing: 4) {
-                Text("API Key:")
-                    .foregroundColor(.secondary)
-                if apiKeyConfigured {
-                    Text("Configured ✓")
-                        .foregroundColor(.green)
-                } else {
-                    Text("Not Set ✗")
-                        .foregroundColor(.red)
+            // API Key status (Ollama runs locally and has no key)
+            if preferences.selectedProvider.requiresApiKey {
+                let status = apiKeyStatus // Reads the Keychain, so only once
+                HStack(spacing: 4) {
+                    Text("API Key:")
+                        .foregroundColor(.secondary)
+                    Text(status.text)
+                        .foregroundColor(status.color)
                 }
+                .font(.subheadline)
+            } else {
+                HStack(spacing: 4) {
+                    Text("Server:")
+                        .foregroundColor(.secondary)
+                    Text(preferences.resolvedOllamaHost)
+                        .lineLimit(1)
+                }
+                .font(.subheadline)
             }
-            .font(.subheadline)
+
+            if !preferences.backupProviders.isEmpty {
+                HStack(alignment: .top, spacing: 4) {
+                    Text("Backups:")
+                        .foregroundColor(.secondary)
+                    Text(preferences.backupProviders.map(\.displayName).joined(separator: " → "))
+                }
+                .font(.subheadline)
+            }
 
             Divider()
 
             // Settings
             Button("Settings...") {
-                openSettings()
+                SettingsWindow.show(preferences: preferences)
             }
 
             // Accessibility
@@ -113,21 +149,38 @@ struct MenuBarView: View {
 
     // MARK: - Helpers
 
-    private var apiKeyConfigured: Bool {
+    /// Status of the default provider's key. A Keychain failure is not the same as no key.
+    private var apiKeyStatus: (text: String, color: Color) {
         let vault = KeychainVault(serviceIdentifier: preferences.selectedProvider.keychainServiceId)
-        return (try? vault.retrieve()) != nil
+        do {
+            return try vault.retrieve() == nil ? ("Not Set ✗", .red) : ("Configured ✓", .green)
+        } catch {
+            return ("Keychain error ✗", .red)
+        }
+    }
+}
+
+/// Opens the settings window, reusing the one already open.
+@MainActor
+enum SettingsWindow {
+    private static var window: NSWindow?
+
+    static func show(preferences: UserPreferences) {
+        if window?.isVisible != true && window?.isMiniaturized != true {
+            window = makeWindow(preferences: preferences)
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func openSettings() {
-        let settingsView = SettingsView(preferences: preferences)
-        let hostingController = NSHostingController(rootView: settingsView)
-        let window = NSWindow(contentViewController: hostingController)
+    private static func makeWindow(preferences: UserPreferences) -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(preferences: preferences)))
         window.title = "QuickTranslate Settings"
-        window.setContentSize(NSSize(width: 540, height: 600))
+        window.setContentSize(NSSize(width: 600, height: 680))
         window.styleMask = [.titled, .closable, .resizable]
-        window.minSize = NSSize(width: 520, height: 500)
+        window.minSize = NSSize(width: 560, height: 500)
+        window.isReleasedWhenClosed = false
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        return window
     }
 }

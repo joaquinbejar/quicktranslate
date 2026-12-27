@@ -1,15 +1,16 @@
 import Foundation
 import os
 
-/// Translation backend that uses the DeepL API Free endpoint.
+/// Translation backend that uses the DeepL API, Free or Pro depending on the key.
 final class DeepLTranslator: TranslationService {
-    /// DeepL Free API base URL.
-    private static let apiURL = URL(string: "https://api-free.deepl.com/v2/translate")!
+    private static let freeURL = URL(string: "https://api-free.deepl.com/v2/translate")!
+    private static let proURL = URL(string: "https://api.deepl.com/v2/translate")!
 
-    /// Maximum text length for DeepL Free tier (128 KB).
-    private static let maxTextBytes = 128 * 1024
+    /// Maximum request body size accepted by DeepL (128 KiB).
+    private static let maxBodyBytes = 128 * 1024
 
     private let keychainVault: KeychainVault
+    private let apiKeyOverride: String?
     private let session: URLSession
     private let logger = Logger(subsystem: "com.quicktranslate", category: "DeepLTranslator")
 
@@ -17,8 +18,10 @@ final class DeepLTranslator: TranslationService {
     ///
     /// - Parameters:
     ///   - keychainVault: Vault from which to retrieve the API key.
+    ///   - apiKey: Key to use instead of the stored one, or `nil`.
     ///   - session: URL session for network requests. Defaults to `.shared`.
-    init(keychainVault: KeychainVault, session: URLSession = .shared) {
+    init(keychainVault: KeychainVault, apiKey: String? = nil, session: URLSession = .shared) {
+        apiKeyOverride = apiKey
         self.keychainVault = keychainVault
         self.session = session
     }
@@ -29,27 +32,19 @@ final class DeepLTranslator: TranslationService {
     /// - Returns: A `TranslationResult` with translated text and detected source language.
     /// - Throws: A `TranslationError` on failure.
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
-        guard let apiKey = try keychainVault.retrieve() else {
+        guard let apiKey = try apiKeyOverride ?? keychainVault.retrieve() else {
             logger.error("No API key found in keychain")
             throw TranslationError.noApiKey
         }
 
-        // Truncate to DeepL's free tier limit
-        let sourceText: String
-        if request.sourceText.utf8.count > Self.maxTextBytes {
-            let data = Data(request.sourceText.utf8.prefix(Self.maxTextBytes))
-            sourceText = String(data: data, encoding: .utf8) ?? String(request.sourceText.prefix(5000))
-        } else {
-            sourceText = request.sourceText
-        }
-
-        var urlRequest = URLRequest(url: Self.apiURL)
+        // Free keys end in ":fx" and only work on the free host.
+        var urlRequest = URLRequest(url: apiKey.hasSuffix(":fx") ? Self.freeURL : Self.proURL)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("DeepL-Auth-Key \(apiKey)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
         let bodyComponents = [
-            "text": sourceText,
+            "text": request.sourceText,
             "target_lang": request.targetLanguage.apiCode,
         ]
         urlRequest.httpBody = bodyComponents
@@ -59,6 +54,11 @@ final class DeepLTranslator: TranslationService {
             }
             .joined(separator: "&")
             .data(using: .utf8)
+
+        // Never send part of the text: the result would replace the whole selection.
+        guard (urlRequest.httpBody?.count ?? 0) <= Self.maxBodyBytes else {
+            throw TranslationError.textTooLong
+        }
 
         logger.info("Sending translation request to DeepL (target: \(request.targetLanguage.apiCode))")
 
@@ -81,9 +81,13 @@ final class DeepLTranslator: TranslationService {
         case 200:
             break
         case 429:
-            throw TranslationError.rateLimited
-        case 456:
+            throw TranslationError.rateLimited()
+        case 403:
+            throw TranslationError.invalidApiKey()
+        case 413:
             throw TranslationError.textTooLong
+        case 456:
+            throw TranslationError.quotaExceeded
         default:
             throw TranslationError.invalidResponse
         }
@@ -96,7 +100,9 @@ final class DeepLTranslator: TranslationService {
             throw TranslationError.invalidResponse
         }
 
-        guard let first = decoded.translations.first else {
+        guard let first = decoded.translations.first,
+              !first.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
             throw TranslationError.invalidResponse
         }
 

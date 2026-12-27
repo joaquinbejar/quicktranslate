@@ -15,48 +15,17 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Full history and tags so the build number and git describe are correct.
+          fetch-depth: 0
 
       - name: Extract version from tag
         id: version
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build release binary
-        run: swift build -c release
-
-      - name: Create .app bundle
-        run: |
-          APP_NAME="QuickTranslate"
-          BUILD_DIR=".build/release"
-          APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
-          CONTENTS="${APP_BUNDLE}/Contents"
-          MACOS_DIR="${CONTENTS}/MacOS"
-          RESOURCES="${CONTENTS}/Resources"
-
-          mkdir -p "${MACOS_DIR}" "${RESOURCES}"
-
-          # Executable
-          cp "${BUILD_DIR}/${APP_NAME}" "${MACOS_DIR}/${APP_NAME}"
-
-          # Info.plist — copy and resolve Xcode placeholder variables
-          cp "${APP_NAME}/Info.plist" "${CONTENTS}/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable ${APP_NAME}" "${CONTENTS}/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.quicktranslate.app" "${CONTENTS}/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ steps.version.outputs.VERSION }}" "${CONTENTS}/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "${CONTENTS}/Info.plist" 2>/dev/null || \
-            /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "${CONTENTS}/Info.plist"
-
-          # Icon
-          if [ -f "${APP_NAME}/Resources/AppIcon.icns" ]; then
-            cp "${APP_NAME}/Resources/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
-            /usr/libexec/PlistBuddy -c "Delete :CFBundleIconFile" "${CONTENTS}/Info.plist" 2>/dev/null || true
-            /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "${CONTENTS}/Info.plist"
-          fi
-
-          # PkgInfo
-          echo "APPL????" > "${CONTENTS}/PkgInfo"
-
-          # Ad-hoc code sign
-          codesign --force --deep --sign - "${APP_BUNDLE}"
+      - name: Build .app bundle
+        # Same bundle as `make app`: stamps version, build number and git describe into Info.plist.
+        run: make app VERSION=${{ steps.version.outputs.VERSION }}
 
       - name: Create DMG
         run: |
@@ -98,7 +67,7 @@ jobs:
           cat <<'EOF' > /tmp/release_notes.md
           ## QuickTranslate ${{ github.ref_name }}
 
-          A macOS menu bar app that translates selected text in-place using the DeepL API.
+          A macOS menu bar app that translates selected text with OpenAI, Gemini, Claude, DeepL or a local Ollama server.
 
           ### Installation
 
@@ -119,12 +88,13 @@ jobs:
 
           ### Requirements
           - macOS 13.0+
-          - A [DeepL API Free](https://www.deepl.com/pro-api) key
+          - An API key for OpenAI, Google Gemini, Anthropic Claude or DeepL, or an Ollama server
+          - The attached build runs on Apple silicon; on Intel Macs, build from source
 
           ### First Launch
           1. Grant **Accessibility** permission when prompted
-          2. Click the globe icon in the menu bar → **Settings...** → paste your DeepL API key
-          3. Select text anywhere and press **⌘⇧E** (English) or **⌘⇧S** (Spanish)
+          2. Click the globe icon in the menu bar → **Settings...** → choose a provider and paste its API key, or set your Ollama address
+          3. Select text anywhere and press **⌘⇧E** (replace with English) or **⌘⇧S** (show in Spanish)
           EOF
 
       - name: Create GitHub Release

@@ -4,10 +4,21 @@ import SwiftUI
 /// A floating speech-bubble popup that displays translation results near the mouse cursor.
 ///
 /// The popup is interactive: users can copy the translated text or dismiss it.
-/// It auto-dismisses after 15 seconds if not interacted with.
+/// It auto-dismisses after 15 seconds, or longer for long texts, unless the pointer is over it.
+@MainActor
 final class TranslationPopup {
     private static var currentWindow: NSPanel?
-    private static var eventMonitor: Any?
+    private static var eventMonitors: [Any] = []
+
+    /// Called when the popup appears (`true`) or closes (`false`).
+    static var onVisibilityChange: ((Bool) -> Void)?
+
+    /// Borderless panels refuse keyboard focus by default, which would disable copying a
+    /// part of the text. It only takes focus when its text is clicked, never on showing:
+    /// the user may be typing in another window.
+    private final class KeyablePanel: NSPanel {
+        override var canBecomeKey: Bool { true }
+    }
 
     /// Shows the translation popup near the current mouse cursor position.
     ///
@@ -15,7 +26,6 @@ final class TranslationPopup {
     ///   - originalText: The original source text.
     ///   - translatedText: The translated text to display.
     ///   - targetLanguage: The language the text was translated to.
-    @MainActor
     static func show(originalText: String, translatedText: String, targetLanguage: String) {
         dismiss()
 
@@ -43,7 +53,7 @@ final class TranslationPopup {
 
         hostingView.setFrameSize(NSSize(width: width, height: height))
 
-        let panel = NSPanel(
+        let panel = KeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -55,6 +65,7 @@ final class TranslationPopup {
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .transient]
         panel.ignoresMouseEvents = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.contentView = hostingView
 
         // Position near mouse cursor, slightly above and to the right
@@ -87,38 +98,66 @@ final class TranslationPopup {
             panel.animator().alphaValue = 1.0
         }
 
-        // Dismiss on click outside or Escape key
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { event in
-            if event.type == .keyDown && event.keyCode == 53 { // Escape
+        onVisibilityChange?(true)
+
+        let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        let monitors = [
+            // Clicks in other apps are only visible to a global monitor.
+            NSEvent.addGlobalMonitorForEvents(matching: mouseDown) { _ in
                 dismiss()
-                return nil
-            }
-            if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                if let window = currentWindow, !window.frame.contains(NSEvent.mouseLocation) {
+            },
+            NSEvent.addLocalMonitorForEvents(matching: mouseDown.union(.keyDown)) { event in
+                if event.type == .keyDown {
+                    guard event.keyCode == 53, event.window === panel else { return event } // Escape
                     dismiss()
+                    return nil
                 }
+                if event.window !== panel { dismiss() }
+                return event
+            },
+        ]
+        eventMonitors = monitors.compactMap { $0 }
+
+        scheduleAutoDismiss(of: panel, after: readingTime(for: translatedText))
+    }
+
+    /// Seconds the popup stays open: at least 15, longer for texts that take longer to read.
+    static func readingTime(for text: String) -> TimeInterval {
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        return max(15, Double(words) / 3)
+    }
+
+    private static func scheduleAutoDismiss(of panel: NSPanel, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard currentWindow === panel else { return }
+            if panel.frame.contains(NSEvent.mouseLocation) {
+                // Being used: check again later.
+                scheduleAutoDismiss(of: panel, after: 5)
+            } else {
+                dismiss()
             }
-            return event
         }
     }
 
-    /// Dismisses the current popup with a fade-out animation.
-    @MainActor
-    static func dismiss() {
-        if let monitor = eventMonitor {
-            NSEvent.removeMonitor(monitor)
-            eventMonitor = nil
-        }
+    /// Dismisses the current popup.
+    ///
+    /// - Parameter animated: Pass `false` to give keyboard focus back at once.
+    static func dismiss(animated: Bool = true) {
+        eventMonitors.forEach(NSEvent.removeMonitor)
+        eventMonitors = []
 
         guard let panel = currentWindow else { return }
+        currentWindow = nil
+        onVisibilityChange?(false)
+        guard animated else {
+            panel.orderOut(nil)
+            return
+        }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
             panel.animator().alphaValue = 0.0
         }, completionHandler: {
             panel.orderOut(nil)
-            if currentWindow === panel {
-                currentWindow = nil
-            }
         })
     }
 }
@@ -149,6 +188,7 @@ private struct PopupContentView: View {
                         .font(.system(size: 14))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
 
             // Translation text

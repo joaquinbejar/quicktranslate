@@ -39,8 +39,6 @@ final class AppCoordinator: ObservableObject {
         self.clipboard = clipboard
         self.hotkeyManager = hotkeyManager
 
-        checkAccessibility()
-
         // Wire hotkey events to the translation flow.
         self.hotkeyManager.onTranslationRequested = { [weak self] language in
             guard let self else { return }
@@ -48,13 +46,36 @@ final class AppCoordinator: ObservableObject {
                 await self.handleTranslation(to: language)
             }
         }
+
+        // Escape closes the popup through the event tap, so the popup needs no focus.
+        self.hotkeyManager.onEscape = {
+            MainActor.assumeIsolated { TranslationPopup.dismiss() }
+        }
+        TranslationPopup.onVisibilityChange = { [weak hotkeyManager] isVisible in
+            hotkeyManager?.capturesEscape = isVisible
+        }
+
+        // Permission is often granted after launch, and can be revoked at any time.
+        Task { [weak self] in
+            while let isRunning = self?.checkAccessibility() {
+                try? await Task.sleep(nanoseconds: isRunning ? 10_000_000_000 : 2_000_000_000)
+            }
+        }
     }
 
     // MARK: - Accessibility
 
-    /// Checks and updates the Accessibility permission status.
-    func checkAccessibility() {
-        hasAccessibilityPermission = hotkeyManager.isAccessibilityGranted
+    /// Updates the Accessibility permission status and starts the hotkeys once granted.
+    ///
+    /// - Returns: `true` when the global hotkeys are running.
+    @discardableResult
+    func checkAccessibility() -> Bool {
+        let granted = hotkeyManager.isAccessibilityGranted
+        if hasAccessibilityPermission != granted {
+            hasAccessibilityPermission = granted
+        }
+        hotkeyManager.startIfPossible()
+        return hotkeyManager.isRunning
     }
 
     /// Opens System Settings to the Accessibility pane.
@@ -64,23 +85,9 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Translation Flow
 
-    /// Builds a `TranslationService` based on current user preferences.
+    /// Builds a `TranslationService` that tries the default provider and then its backups.
     private func buildTranslator() -> TranslationService {
-        let provider = preferences.selectedProvider
-        let model = preferences.selectedModel
-        let vault = KeychainVault(serviceIdentifier: provider.keychainServiceId)
-
-        switch provider {
-        case .deepl:
-            return DeepLTranslator(keychainVault: vault)
-        case .openai, .gemini, .claude:
-            return LLMTranslator(
-                provider: provider,
-                model: model,
-                keychainVault: vault,
-                preferences: preferences
-            )
-        }
+        TranslatorFactory.makeChain(preferences: preferences)
     }
 
     /// Executes the translation flow.
@@ -96,79 +103,135 @@ final class AppCoordinator: ObservableObject {
         }
 
         isTranslating = true
+        defer { isTranslating = false }
         lastError = nil
         logger.info("Starting translation to \(targetLanguage.displayName) via \(self.preferences.selectedProvider.displayName)")
 
         do {
-            // 1. Save current clipboard
-            let savedClipboard = clipboard.save()
+            // An open popup could hold the focus and receive the copy.
+            TranslationPopup.dismiss(animated: false)
+            let source = PasteTarget.current()
 
-            // 2. Simulate Cmd+C to copy selected text
-            simulateCopy()
+            // 1. Wait until the user physically releases the hotkey modifiers.
+            //    Posting Cmd+C while Shift is still held makes the target app
+            //    receive Cmd+Shift+C, which is not "Copy" in most apps.
+            await waitForModifiersReleased(timeout: 2.0)
 
-            // 3. Wait for clipboard to update (150 milliseconds)
-            try await Task.sleep(nanoseconds: 150_000_000)
-
-            // 4. Read the clipboard
-            guard let selectedText = clipboard.read(), !selectedText.isEmpty,
-                  selectedText != savedClipboard
-            else {
-                logger.warning("No text selected or clipboard unchanged")
-                clipboard.restore(savedClipboard)
-                showHUD(text: "No text selected", isError: true)
-                isTranslating = false
+            // 2. Copy the selection, then put the user's clipboard back right away:
+            //    the translation can take long, or fail.
+            guard let selectedText = await captureSelection() else {
+                TranslationHUD.show(text: "No text selected", style: .error)
                 return
             }
 
             logger.info("Captured text (\(selectedText.count) chars)")
 
-            // 5. Translate using current provider
+            // 3. Translate using the default provider, falling back to backups
             let translator = buildTranslator()
             let request = TranslationRequest(sourceText: selectedText, targetLanguage: targetLanguage)
+            let progress = showProgressIfSlow()
+            defer { progress.cancel() }
             let result = try await translator.translate(request)
+            progress.cancel()
 
             logger.info("Translation complete")
 
-            switch targetLanguage {
-            case .english:
-                // In-place replacement: paste translated text over selection
-                clipboard.write(result.translatedText)
-                simulatePaste()
+            // 4. Deliver it. Never paste into an app or field the user moved to meanwhile.
+            await waitForModifiersReleased(timeout: 2.0)
 
-                // Wait for paste to complete, then restore original clipboard (200 milliseconds)
-                try await Task.sleep(nanoseconds: 200_000_000)
-                clipboard.restore(savedClipboard)
-
-                let preview = String(result.translatedText.prefix(80))
-                showHUD(text: preview, isError: false)
-
-            case .spanish:
-                // Popup display: show translation without modifying original text
-                clipboard.restore(savedClipboard)
-
+            if targetLanguage == .english, source.matches(PasteTarget.current()) {
+                await pasteOverSelection(result.translatedText)
+                TranslationHUD.show(text: String(result.translatedText.prefix(80)), style: .success)
+            } else {
+                TranslationHUD.dismiss()
                 TranslationPopup.show(
                     originalText: selectedText,
                     translatedText: result.translatedText,
                     targetLanguage: targetLanguage.displayName
                 )
             }
-
         } catch let error as TranslationError {
             let message = error.errorDescription ?? "Unknown translation error"
             logger.error("Translation error: \(message)")
             lastError = message
-            showHUD(text: message, isError: true)
+            TranslationHUD.show(text: message, style: .error)
         } catch {
             let message = "Unexpected error: \(error.localizedDescription)"
             logger.error("\(message)")
             lastError = message
-            showHUD(text: message, isError: true)
+            TranslationHUD.show(text: message, style: .error)
         }
+    }
 
-        isTranslating = false
+    /// Shows a progress HUD if the translation takes over a second (local models can be slow).
+    private func showProgressIfSlow() -> Task<Void, Never> {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            TranslationHUD.show(text: "Translating…", style: .progress)
+        }
+    }
+
+    /// Copies the current selection and restores the user's clipboard.
+    ///
+    /// - Returns: The selected text, or `nil` if nothing translatable is selected.
+    private func captureSelection() async -> String? {
+        let savedClipboard = clipboard.save()
+        let changeCountBefore = clipboard.changeCount
+        simulateCopy()
+
+        // The change count is the only reliable signal: it moves even when the
+        // copied text is identical to what was already on the clipboard.
+        guard await clipboard.waitForChange(since: changeCountBefore, timeout: 1.0) else {
+            logger.warning("No text selected (pasteboard unchanged)")
+            return nil
+        }
+        let text = await clipboard.readCopiedText(timeout: 0.3)
+        await clipboard.waitUntilStable()
+        clipboard.restore(savedClipboard, ifUnchangedSince: clipboard.changeCount)
+
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            logger.warning("Selection has no text")
+            return nil
+        }
+        return text
+    }
+
+    /// Pastes text over the selection of the frontmost app, then restores the clipboard.
+    private func pasteOverSelection(_ text: String) async {
+        let savedClipboard = clipboard.save()
+        clipboard.write(text)
+        let changeCountAfterWrite = clipboard.changeCount
+        simulatePaste()
+
+        // Slow apps read the clipboard late; restoring too soon would paste the old content.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        clipboard.restore(savedClipboard, ifUnchangedSince: changeCountAfterWrite)
     }
 
     // MARK: - CGEvent Simulation
+
+    /// Waits until no modifier key (Cmd, Shift, Option, Control) is physically held.
+    ///
+    /// The translation hotkey is Cmd+Shift+E/S. The event tap fires on key down, so
+    /// the user is still holding Cmd and Shift when the flow starts. If the synthetic
+    /// Cmd+C is posted at that moment, the hardware Shift state is merged into it and
+    /// the target app sees Cmd+Shift+C instead of Copy, so nothing reaches the clipboard.
+    ///
+    /// - Parameter timeout: Maximum time to wait, in seconds. If the modifiers are still
+    ///   held after this, the flow proceeds anyway.
+    private func waitForModifiersReleased(timeout: TimeInterval) async {
+        let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl]
+        let deadline = Date().addingTimeInterval(timeout)
+
+        while !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty {
+            guard Date() < deadline else {
+                logger.warning("Modifier keys still held after \(timeout)s, copying anyway")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
 
     /// Simulates pressing Cmd+C to copy the current selection.
     private func simulateCopy() {
@@ -202,15 +265,34 @@ final class AppCoordinator: ObservableObject {
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
     }
+}
 
-    // MARK: - HUD
+/// The app and text field that will receive a paste.
+struct PasteTarget {
+    let processIdentifier: pid_t?
+    /// The focused control, or `nil` if the app does not expose it through Accessibility.
+    let focusedElement: AXUIElement?
 
-    /// Shows a floating HUD notification with the given text.
-    ///
-    /// - Parameters:
-    ///   - text: The text to display.
-    ///   - isError: Whether this is an error message (shows red icon) or success (green checkmark).
-    func showHUD(text: String, isError: Bool) {
-        TranslationHUD.show(text: text, isError: isError)
+    /// Whether both are the same place, as far as Accessibility can tell.
+    func matches(_ other: PasteTarget) -> Bool {
+        guard processIdentifier == other.processIdentifier else { return false }
+        guard let focusedElement, let otherElement = other.focusedElement else { return true }
+        return CFEqual(focusedElement, otherElement)
+    }
+
+    /// The place that currently has keyboard focus.
+    @MainActor
+    static func current() -> PasteTarget {
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard let pid else { return PasteTarget(processIdentifier: nil, focusedElement: nil) }
+
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3) // A hung app must not freeze this one.
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return PasteTarget(processIdentifier: pid, focusedElement: nil)
+        }
+        return PasteTarget(processIdentifier: pid, focusedElement: (value as! AXUIElement))
     }
 }
