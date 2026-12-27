@@ -25,6 +25,9 @@ GIT_COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 #   SIGN_IDENTITY = Developer ID Application: Name (TEAMID)
 -include local.mk
 SIGN_IDENTITY ?= -
+# Notarization requires the hardened runtime and a secure timestamp; ad-hoc builds
+# cannot have the timestamp.
+SIGN_FLAGS   := $(if $(filter-out -,$(SIGN_IDENTITY)),--options runtime --timestamp)
 BUILD_DATE   := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_DIR    := .build/release
 APP_BUNDLE   := $(BUILD_DIR)/$(APP_NAME).app
@@ -76,7 +79,7 @@ app: build
 	@# PkgInfo
 	@echo "APPL????" > $(CONTENTS)/PkgInfo
 	@# Code sign to avoid Gatekeeper "damaged" error
-	@codesign --force --deep --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)
+	@codesign --force --deep $(SIGN_FLAGS) --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)
 	@echo "✅ $(APP_BUNDLE) created (signed)"
 
 # ── Install ──────────────────────────────────────────────────────────────

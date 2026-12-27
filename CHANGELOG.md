@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- GitHub releases are signed and notarized when the signing secrets are set.
+
 ## [0.3.10] - 2026-12-27
 
 ### Added
