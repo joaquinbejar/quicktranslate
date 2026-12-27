@@ -155,6 +155,13 @@ final class HotkeyManager {
         logger.warning("Event tap was disabled by the system, re-enabled")
     }
 
+    /// Whether the key is Escape alone. Combinations such as Cmd+Option+Escape belong to
+    /// macOS or the frontmost app.
+    static func isPlainEscape(keyCode: Int64, flags: CGEventFlags) -> Bool {
+        keyCode == kVKEscape
+            && flags.isDisjoint(with: [.maskCommand, .maskShift, .maskAlternate, .maskControl])
+    }
+
     /// Called from the C callback for Escape.
     ///
     /// - Returns: `true` if the key was used and must not reach the frontmost app.
@@ -209,7 +216,7 @@ private func hotkeyCallback(
 
     switch type {
     case .keyDown:
-        if keyCode == HotkeyManager.kVKEscape, manager.handleEscape() {
+        if HotkeyManager.isPlainEscape(keyCode: keyCode, flags: flags), manager.handleEscape() {
             return nil
         }
         // Other combinations (Cmd+Shift+Option+S...) belong to the frontmost app.

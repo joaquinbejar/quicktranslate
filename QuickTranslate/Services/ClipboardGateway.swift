@@ -77,11 +77,16 @@ final class ClipboardGateway {
     /// - Parameters:
     ///   - interval: How long it must stay unchanged, in seconds.
     ///   - timeout: Maximum time to wait, in seconds.
-    func waitUntilStable(for interval: TimeInterval = 0.06, timeout: TimeInterval = 0.4) async {
+    ///   - sleep: Waits the given seconds. Replaceable so tests do not depend on timing.
+    func waitUntilStable(
+        for interval: TimeInterval = 0.06,
+        timeout: TimeInterval = 0.4,
+        sleep: (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
+    ) async {
         let deadline = Date().addingTimeInterval(timeout)
         var last = changeCount
         while Date() < deadline {
-            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            await sleep(interval)
             if changeCount == last { return }
             last = changeCount
         }
