@@ -39,8 +39,6 @@ final class AppCoordinator: ObservableObject {
         self.clipboard = clipboard
         self.hotkeyManager = hotkeyManager
 
-        checkAccessibility()
-
         // Wire hotkey events to the translation flow.
         self.hotkeyManager.onTranslationRequested = { [weak self] language in
             guard let self else { return }
@@ -48,13 +46,28 @@ final class AppCoordinator: ObservableObject {
                 await self.handleTranslation(to: language)
             }
         }
+
+        // Permission is often granted after launch, so retry until the hotkeys are live.
+        Task { [weak self] in
+            while let self, !self.checkAccessibility() {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
     }
 
     // MARK: - Accessibility
 
-    /// Checks and updates the Accessibility permission status.
-    func checkAccessibility() {
-        hasAccessibilityPermission = hotkeyManager.isAccessibilityGranted
+    /// Updates the Accessibility permission status and starts the hotkeys once granted.
+    ///
+    /// - Returns: `true` when the global hotkeys are running.
+    @discardableResult
+    func checkAccessibility() -> Bool {
+        let granted = hotkeyManager.isAccessibilityGranted
+        if hasAccessibilityPermission != granted {
+            hasAccessibilityPermission = granted
+        }
+        hotkeyManager.startIfPossible()
+        return hotkeyManager.isRunning
     }
 
     /// Opens System Settings to the Accessibility pane.
