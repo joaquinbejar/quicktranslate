@@ -55,7 +55,7 @@ final class TranslationModelTests: XCTestCase {
 
     func testTranslationErrorDescriptions() {
         XCTAssertNotNil(TranslationError.noApiKey.errorDescription)
-        XCTAssertNotNil(TranslationError.rateLimited.errorDescription)
+        XCTAssertNotNil(TranslationError.rateLimited().errorDescription)
         XCTAssertNotNil(TranslationError.textTooLong.errorDescription)
         XCTAssertNotNil(TranslationError.invalidResponse.errorDescription)
 

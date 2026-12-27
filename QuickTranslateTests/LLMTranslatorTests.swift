@@ -92,6 +92,27 @@ final class LLMTranslatorTests: XCTestCase {
         }
     }
 
+    func testFilteredAnswersAreErrors() async {
+        let answers: [(TranslationProvider, String)] = [
+            (.openai, #"{"choices":[{"finish_reason":"content_filter","message":{"content":"Ho"}}]}"#),
+            (.gemini, #"{"candidates":[{"finishReason":"RECITATION","content":{"parts":[{"text":"Ho"}]}}]}"#),
+        ]
+        for (provider, json) in answers {
+            await assertFails(provider, json: json) { if case .stoppedEarly = $0 { return true } else { return false } }
+        }
+    }
+
+    func testTextTooLongForOllamaIsRejected() async {
+        do {
+            _ = try await translate(.ollama, json: "{}", source: String(repeating: "a", count: 70000))
+            XCTFail("Expected an error")
+        } catch TranslationError.textTooLong {
+            // Expected
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testEmptyAnswersAreErrors() async {
         let answers: [(TranslationProvider, String)] = [
             (.openai, #"{"choices":[{"finish_reason":"stop","message":{"content":" \n"}}]}"#),
@@ -146,10 +167,13 @@ final class LLMTranslatorTests: XCTestCase {
             if case .quotaExceeded = $0 { return true } else { return false }
         }
         await assertFails(.openai, json: #"{"error":{"message":"slow down"}}"#, status: 429) {
-            if case .rateLimited = $0 { return true } else { return false }
+            if case .rateLimited("slow down") = $0 { return true } else { return false }
+        }
+        await assertFails(.ollama, json: #"{"error":"proxy login needed"}"#, status: 401) {
+            if case .apiError(401, "proxy login needed") = $0 { return true } else { return false }
         }
         await assertFails(.claude, json: #"{"error":{"message":"bad key"}}"#, status: 401) {
-            if case .invalidApiKey = $0 { return true } else { return false }
+            if case .invalidApiKey("bad key") = $0 { return true } else { return false }
         }
         await assertFails(.claude, json: #"{"error":{"message":"Overloaded"}}"#, status: 529) {
             if case .apiError(529, "Overloaded") = $0 { return true } else { return false }

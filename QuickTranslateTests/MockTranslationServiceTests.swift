@@ -27,7 +27,7 @@ final class MockTranslationServiceTests: XCTestCase {
 
     func testConfiguredError() async {
         let mock = MockTranslationService()
-        mock.errorToThrow = TranslationError.rateLimited
+        mock.errorToThrow = TranslationError.rateLimited()
 
         let request = TranslationRequest(sourceText: "Hello", targetLanguage: .spanish)
 
@@ -71,7 +71,7 @@ final class MockTranslationServiceTests: XCTestCase {
 
     func testFallbackUsesBackupWhenDefaultFails() async throws {
         let primary = MockTranslationService()
-        primary.errorToThrow = TranslationError.rateLimited
+        primary.errorToThrow = TranslationError.rateLimited()
         let backup = MockTranslationService()
         backup.resultToReturn = TranslationResult(translatedText: "Hola", detectedSourceLanguage: nil)
 
@@ -101,7 +101,7 @@ final class MockTranslationServiceTests: XCTestCase {
 
     func testFallbackReportsEveryFailure() async {
         let primary = MockTranslationService()
-        primary.errorToThrow = TranslationError.rateLimited
+        primary.errorToThrow = TranslationError.rateLimited()
         let backup = MockTranslationService()
         backup.errorToThrow = TranslationError.noApiKey
 

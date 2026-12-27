@@ -10,15 +10,17 @@ enum TranslationError: Error, LocalizedError {
     /// The API returned an invalid or unexpected response.
     case invalidResponse
     /// The API rate limit has been exceeded.
-    case rateLimited
+    case rateLimited(detail: String? = nil)
     /// The selected text exceeds the maximum allowed length.
     case textTooLong
     /// The provider rejected the API key.
-    case invalidApiKey
+    case invalidApiKey(detail: String? = nil)
     /// The account has no quota or credit left.
     case quotaExceeded
     /// The provider stopped before finishing, so the translation is incomplete.
     case truncatedResponse
+    /// The provider stopped for another reason, such as a content filter.
+    case stoppedEarly(reason: String)
     /// The API returned an error with a specific message.
     case apiError(statusCode: Int, message: String)
     /// The default provider and every backup failed.
@@ -32,14 +34,16 @@ enum TranslationError: Error, LocalizedError {
             return Self.describe(underlying)
         case .invalidResponse:
             return "The provider returned no usable translation."
-        case .invalidApiKey:
-            return "The API key was rejected. Check it in Settings."
+        case .invalidApiKey(let detail):
+            return "The API key was rejected. Check it in Settings." + (detail.map { " \($0)" } ?? "")
         case .quotaExceeded:
             return "The account has no quota left. Check its plan or billing."
         case .truncatedResponse:
             return "The translation was cut off. Select less text and try again."
-        case .rateLimited:
-            return "Too many requests. Please wait a moment."
+        case .stoppedEarly(let reason):
+            return "The provider stopped before finishing the translation (\(reason))."
+        case .rateLimited(let detail):
+            return "Too many requests." + (detail.map { " \($0)" } ?? " Please wait a moment.")
         case .textTooLong:
             return "Selected text is too long to translate."
         case .apiError(let statusCode, let message):

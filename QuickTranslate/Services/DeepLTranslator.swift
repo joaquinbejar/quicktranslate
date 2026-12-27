@@ -81,9 +81,9 @@ final class DeepLTranslator: TranslationService {
         case 200:
             break
         case 429:
-            throw TranslationError.rateLimited
+            throw TranslationError.rateLimited()
         case 403:
-            throw TranslationError.invalidApiKey
+            throw TranslationError.invalidApiKey()
         case 413:
             throw TranslationError.textTooLong
         case 456:

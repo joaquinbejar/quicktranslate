@@ -96,12 +96,12 @@ final class LLMTranslator: TranslationService {
         switch httpResponse.statusCode {
         case 200:
             break
-        case 401:
-            throw TranslationError.invalidApiKey
+        case 401 where provider.requiresApiKey:
+            throw TranslationError.invalidApiKey(detail: extractErrorMessage(from: responseData))
         case 429 where extractErrorCode(from: responseData) == "insufficient_quota":
             throw TranslationError.quotaExceeded
         case 429:
-            throw TranslationError.rateLimited
+            throw TranslationError.rateLimited(detail: extractErrorMessage(from: responseData))
         default:
             let body = String(data: responseData, encoding: .utf8) ?? "unknown"
             logger.error("API error \(httpResponse.statusCode): \(body)")
@@ -154,6 +154,9 @@ final class LLMTranslator: TranslationService {
 
     /// Answers arrive in one piece, so long texts need more than the default 60 seconds.
     private static let requestTimeout: TimeInterval = 180
+
+    /// Largest context window requested from Ollama; it is held in the server's memory.
+    private static let maxOllamaTokens = 65536
 
     /// Builds the URL request and body for the configured provider.
     private func buildRequest(
@@ -298,8 +301,9 @@ final class LLMTranslator: TranslationService {
         // one when the text and its translation may not fit in the 4096 token default.
         var options: [String: Any] = ["temperature": 0.3]
         let neededTokens = systemPrompt.utf8.count + userText.utf8.count
+        guard neededTokens <= Self.maxOllamaTokens else { throw TranslationError.textTooLong }
         if neededTokens > 4096 {
-            options["num_ctx"] = min((neededTokens / 4096 + 1) * 4096, 65536)
+            options["num_ctx"] = min((neededTokens / 4096 + 1) * 4096, Self.maxOllamaTokens)
         }
 
         let body: [String: Any] = [
@@ -448,11 +452,18 @@ final class LLMTranslator: TranslationService {
         }
     }
 
-    /// Rejects answers cut off by a token limit: pasting one would lose the rest of the text.
-    private func checkFinished(_ reason: Any?, truncatedValues: Set<String>) throws {
-        guard let reason = reason as? String, truncatedValues.contains(reason) else { return }
+    /// Rejects answers that did not end normally: pasting one would lose the rest of the text.
+    ///
+    /// - Parameters:
+    ///   - reason: The stop reason in the response. A missing one is accepted.
+    ///   - completeValues: Reasons that mean the answer is complete.
+    ///   - truncatedValues: Reasons that mean a token limit was reached.
+    private func checkFinished(_ reason: Any?, completeValues: Set<String>, truncatedValues: Set<String>) throws {
+        guard let reason = reason as? String, !completeValues.contains(reason) else { return }
         logger.error("\(self.provider.displayName) stopped early: \(reason)")
-        throw TranslationError.truncatedResponse
+        throw truncatedValues.contains(reason)
+            ? TranslationError.truncatedResponse
+            : TranslationError.stoppedEarly(reason: reason)
     }
 
     private func extractOpenAIText(_ json: [String: Any]) throws -> String {
@@ -465,7 +476,7 @@ final class LLMTranslator: TranslationService {
             logger.error("Failed to parse OpenAI response")
             throw TranslationError.invalidResponse
         }
-        try checkFinished(first["finish_reason"], truncatedValues: ["length"])
+        try checkFinished(first["finish_reason"], completeValues: ["stop"], truncatedValues: ["length"])
         return content
     }
 
@@ -478,7 +489,7 @@ final class LLMTranslator: TranslationService {
             throw TranslationError.invalidResponse
         }
         // Checked first: a thinking model can use up its tokens before writing any part.
-        try checkFinished(first["finishReason"], truncatedValues: ["MAX_TOKENS"])
+        try checkFinished(first["finishReason"], completeValues: ["STOP"], truncatedValues: ["MAX_TOKENS"])
         let content = first["content"] as? [String: Any]
         let parts = content?["parts"] as? [[String: Any]] ?? []
         return parts
@@ -493,7 +504,11 @@ final class LLMTranslator: TranslationService {
             let explanation = details?["explanation"] as? String ?? "The model declined to translate this text."
             throw TranslationError.apiError(statusCode: 200, message: explanation)
         }
-        try checkFinished(json["stop_reason"], truncatedValues: ["max_tokens", "model_context_window_exceeded"])
+        try checkFinished(
+            json["stop_reason"],
+            completeValues: ["end_turn", "stop_sequence"],
+            truncatedValues: ["max_tokens", "model_context_window_exceeded"]
+        )
         // Current models may return thinking blocks before the answer; only text blocks matter.
         guard let contentArray = json["content"] as? [[String: Any]] else {
             logger.error("Failed to parse Claude response")
@@ -513,7 +528,7 @@ final class LLMTranslator: TranslationService {
             logger.error("Failed to parse Ollama response")
             throw TranslationError.invalidResponse
         }
-        try checkFinished(json["done_reason"], truncatedValues: ["length"])
+        try checkFinished(json["done_reason"], completeValues: ["stop"], truncatedValues: ["length"])
         // Older servers ignore `think: false` and inline the reasoning in <think> tags.
         return content.replacingOccurrences(
             of: "<think>[\\s\\S]*?</think>",
