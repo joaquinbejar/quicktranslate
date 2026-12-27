@@ -15,10 +15,14 @@ BUNDLE_ID    := com.quicktranslate.app
 # the commit count is the build number, and `git describe` identifies the exact
 # commit (plus "-dirty" when built with uncommitted changes).
 # Override with `make app VERSION=1.2.3`.
-VERSION      ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo 0.0.0)
+VERSION      ?= $(or $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null)),0.0.0)
 BUILD_NUMBER ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 GIT_DESCRIBE := $(shell git describe --tags --always --dirty 2>/dev/null || echo unknown)
 GIT_COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+# Ad-hoc by default. Ad-hoc builds change identity every time, so macOS asks for
+# Accessibility again after each install; a real certificate avoids it:
+#   make install SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"
+SIGN_IDENTITY ?= -
 BUILD_DATE   := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_DIR    := .build/release
 APP_BUNDLE   := $(BUILD_DIR)/$(APP_NAME).app
@@ -52,6 +56,7 @@ app: build
 	@cp $(APP_NAME)/Info.plist $(CONTENTS)/Info.plist
 	@/usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $(APP_NAME)" $(CONTENTS)/Info.plist
 	@/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(BUNDLE_ID)" $(CONTENTS)/Info.plist
+	@/usr/libexec/PlistBuddy -c "Set :CFBundleDevelopmentRegion en" $(CONTENTS)/Info.plist
 	@/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $(CONTENTS)/Info.plist
 	@/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD_NUMBER)" $(CONTENTS)/Info.plist
 	@/usr/libexec/PlistBuddy -c "Add :QTGitDescribe string $(GIT_DESCRIBE)" $(CONTENTS)/Info.plist
@@ -68,8 +73,8 @@ app: build
 		/usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" $(CONTENTS)/Info.plist
 	@# PkgInfo
 	@echo "APPL????" > $(CONTENTS)/PkgInfo
-	@# Ad-hoc code sign to avoid Gatekeeper "damaged" error
-	@codesign --force --deep --sign - $(APP_BUNDLE)
+	@# Code sign to avoid Gatekeeper "damaged" error
+	@codesign --force --deep --sign "$(SIGN_IDENTITY)" $(APP_BUNDLE)
 	@echo "✅ $(APP_BUNDLE) created (signed)"
 
 # ── Install ──────────────────────────────────────────────────────────────

@@ -89,9 +89,12 @@ final class TranslationHUD {
             context.duration = 0.2
             panel.animator().alphaValue = 0.0
         }, completionHandler: {
-            panel.orderOut(nil)
-            if currentWindow === panel {
-                currentWindow = nil
+            // AppKit calls this on the main thread.
+            MainActor.assumeIsolated {
+                panel.orderOut(nil)
+                if currentWindow === panel {
+                    currentWindow = nil
+                }
             }
         })
     }
