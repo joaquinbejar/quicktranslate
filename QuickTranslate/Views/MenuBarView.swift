@@ -9,8 +9,17 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             // Header
-            Text("QuickTranslate")
-                .font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("QuickTranslate")
+                    .font(.headline)
+                Text("v\(AppVersion.version) (\(AppVersion.build))")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Text(AppVersion.gitDescribe + (AppVersion.buildDate.isEmpty ? "" : " · \(AppVersion.buildDate)"))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
                 .padding(.bottom, 2)
 
             // Status
@@ -47,19 +56,38 @@ struct MenuBarView: View {
                 .font(.subheadline)
             }
 
-            // API Key status
-            HStack(spacing: 4) {
-                Text("API Key:")
-                    .foregroundColor(.secondary)
-                if apiKeyConfigured {
-                    Text("Configured ✓")
-                        .foregroundColor(.green)
-                } else {
-                    Text("Not Set ✗")
-                        .foregroundColor(.red)
+            // API Key status (Ollama runs locally and has no key)
+            if preferences.selectedProvider.requiresApiKey {
+                HStack(spacing: 4) {
+                    Text("API Key:")
+                        .foregroundColor(.secondary)
+                    if apiKeyConfigured {
+                        Text("Configured ✓")
+                            .foregroundColor(.green)
+                    } else {
+                        Text("Not Set ✗")
+                            .foregroundColor(.red)
+                    }
                 }
+                .font(.subheadline)
+            } else {
+                HStack(spacing: 4) {
+                    Text("Server:")
+                        .foregroundColor(.secondary)
+                    Text(preferences.resolvedOllamaHost)
+                        .lineLimit(1)
+                }
+                .font(.subheadline)
             }
-            .font(.subheadline)
+
+            if !preferences.backupProviders.isEmpty {
+                HStack(alignment: .top, spacing: 4) {
+                    Text("Backups:")
+                        .foregroundColor(.secondary)
+                    Text(preferences.backupProviders.map(\.displayName).joined(separator: " → "))
+                }
+                .font(.subheadline)
+            }
 
             Divider()
 
@@ -123,9 +151,9 @@ struct MenuBarView: View {
         let hostingController = NSHostingController(rootView: settingsView)
         let window = NSWindow(contentViewController: hostingController)
         window.title = "QuickTranslate Settings"
-        window.setContentSize(NSSize(width: 540, height: 600))
+        window.setContentSize(NSSize(width: 600, height: 680))
         window.styleMask = [.titled, .closable, .resizable]
-        window.minSize = NSSize(width: 520, height: 500)
+        window.minSize = NSSize(width: 560, height: 500)
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

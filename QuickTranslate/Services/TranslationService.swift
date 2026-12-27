@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Errors that can occur during translation.
 enum TranslationError: Error, LocalizedError {
@@ -14,6 +15,8 @@ enum TranslationError: Error, LocalizedError {
     case textTooLong
     /// The API returned an error with a specific message.
     case apiError(statusCode: Int, message: String)
+    /// The default provider and every backup failed.
+    case allProvidersFailed(summary: String)
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +32,8 @@ enum TranslationError: Error, LocalizedError {
             return "Selected text is too long to translate."
         case .apiError(let statusCode, let message):
             return "API error (\(statusCode)): \(message)"
+        case .allProvidersFailed(let summary):
+            return "All providers failed. \(summary)"
         }
     }
 }
@@ -41,4 +46,84 @@ protocol TranslationService: Sendable {
     /// - Returns: A `TranslationResult` with the translated text and metadata.
     /// - Throws: A `TranslationError` if translation fails.
     func translate(_ request: TranslationRequest) async throws -> TranslationResult
+}
+
+/// Builds the translation service for a provider using the current preferences.
+enum TranslatorFactory {
+    /// Creates the backend for a single provider.
+    static func make(
+        provider: TranslationProvider,
+        model: String,
+        preferences: UserPreferences
+    ) -> TranslationService {
+        let vault = KeychainVault(serviceIdentifier: provider.keychainServiceId)
+        switch provider {
+        case .deepl:
+            return DeepLTranslator(keychainVault: vault)
+        case .openai, .gemini, .claude, .ollama:
+            return LLMTranslator(
+                provider: provider,
+                model: model,
+                keychainVault: vault,
+                preferences: preferences
+            )
+        }
+    }
+
+    /// Creates a service that tries the default provider first and then each backup in order.
+    @MainActor
+    static func makeChain(preferences: UserPreferences) -> TranslationService {
+        let candidates = preferences.providerChain.map { provider in
+            let model = preferences.model(for: provider)
+            let label = provider.supportsModelSelection ? "\(provider.displayName) (\(model))" : provider.displayName
+            return FallbackTranslator.Candidate(
+                label: label,
+                service: make(provider: provider, model: model, preferences: preferences)
+            )
+        }
+        return FallbackTranslator(candidates: candidates)
+    }
+}
+
+/// Tries each candidate service in order and returns the first successful translation.
+final class FallbackTranslator: TranslationService {
+    /// A named translation backend in the chain.
+    struct Candidate: Sendable {
+        let label: String
+        let service: TranslationService
+    }
+
+    private let candidates: [Candidate]
+    private let logger = Logger(subsystem: "com.quicktranslate", category: "FallbackTranslator")
+
+    /// Creates a fallback chain. The first candidate is the default provider.
+    init(candidates: [Candidate]) {
+        self.candidates = candidates
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        var failures: [(label: String, error: Error)] = []
+
+        for candidate in candidates {
+            do {
+                let result = try await candidate.service.translate(request)
+                if !failures.isEmpty {
+                    logger.info("Backup \(candidate.label) succeeded after \(failures.count) failure(s)")
+                }
+                return result
+            } catch {
+                logger.error("\(candidate.label) failed: \(error.localizedDescription)")
+                failures.append((candidate.label, error))
+            }
+        }
+
+        // A single provider keeps its original, more specific error.
+        if failures.count == 1, let only = failures.first {
+            throw only.error
+        }
+        let summary = failures
+            .map { "\($0.label): \($0.error.localizedDescription)" }
+            .joined(separator: "; ")
+        throw TranslationError.allProvidersFailed(summary: summary)
+    }
 }

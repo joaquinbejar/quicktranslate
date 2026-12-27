@@ -89,9 +89,68 @@ final class UserPreferencesTests: XCTestCase {
     }
 
     func testInvalidModelFallsBackToProviderDefault() {
-        defaults.set("openai", forKey: "selectedProvider")
+        defaults.set("claude", forKey: "selectedProvider")
         defaults.set("nonexistent-model", forKey: "selectedModel")
         let prefs = UserPreferences(defaults: defaults)
-        XCTAssertEqual(prefs.selectedModel, TranslationProvider.openai.defaultModel)
+        XCTAssertEqual(prefs.selectedModel, TranslationProvider.claude.defaultModel)
+    }
+
+    func testRetiredClaudeModelMigratesToCurrentDefault() {
+        defaults.set("claude", forKey: "selectedProvider")
+        defaults.set("claude-sonnet-4-20250514", forKey: "selectedModel")
+        let prefs = UserPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.selectedModel, "claude-opus-5-5")
+    }
+
+    func testModelsArePerProvider() {
+        let prefs = UserPreferences(defaults: defaults)
+        prefs.setModel("gpt-4o", for: .openai)
+        prefs.setModel("claude-haiku-5-5", for: .claude)
+
+        let prefs2 = UserPreferences(defaults: defaults)
+        XCTAssertEqual(prefs2.model(for: .openai), "gpt-4o")
+        XCTAssertEqual(prefs2.model(for: .claude), "claude-haiku-5-5")
+    }
+
+    func testOllamaAcceptsAnyModelName() {
+        let prefs = UserPreferences(defaults: defaults)
+        prefs.setModel("qwen3.5:9b", for: .ollama)
+        XCTAssertEqual(prefs.model(for: .ollama), "qwen3.5:9b")
+    }
+
+    func testLegacyModelIsMigrated() {
+        defaults.set("claude", forKey: "selectedProvider")
+        defaults.set("claude-haiku-5-5", forKey: "selectedModel")
+        let prefs = UserPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.selectedModel, "claude-haiku-5-5")
+    }
+
+    func testProviderChainOrderAndPersistence() {
+        let prefs = UserPreferences(defaults: defaults)
+        prefs.selectedProvider = .ollama
+        prefs.setBackup(true, for: .claude)
+        prefs.setBackup(true, for: .openai)
+        prefs.setBackup(true, for: .ollama) // the default cannot be a backup
+        XCTAssertEqual(prefs.providerChain, [.ollama, .claude, .openai])
+
+        prefs.moveBackup(.openai, by: -1)
+        let prefs2 = UserPreferences(defaults: defaults)
+        XCTAssertEqual(prefs2.providerChain, [.ollama, .openai, .claude])
+    }
+
+    func testMakeDefaultDemotesPreviousDefaultToFirstBackup() {
+        let prefs = UserPreferences(defaults: defaults)
+        prefs.selectedProvider = .openai
+        prefs.setBackup(true, for: .ollama)
+        prefs.setBackup(true, for: .claude)
+
+        prefs.makeDefault(.claude)
+        XCTAssertEqual(prefs.providerChain, [.claude, .openai, .ollama])
+    }
+
+    func testOllamaHostNormalization() {
+        let prefs = UserPreferences(defaults: defaults)
+        prefs.ollamaHost = "192.168.1.10:11434/"
+        XCTAssertEqual(prefs.resolvedOllamaHost, "http://192.168.1.10:11434")
     }
 }

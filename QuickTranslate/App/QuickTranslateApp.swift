@@ -30,12 +30,29 @@ struct QuickTranslateApp: App {
     }
 }
 
+/// Build information stamped into Info.plist by `make app` and the release workflow.
+enum AppVersion {
+    private static var info: [String: Any] { Bundle.main.infoDictionary ?? [:] }
+
+    /// Marketing version from the latest git tag (e.g. `0.3.0`).
+    static var version: String { info["CFBundleShortVersionString"] as? String ?? "dev" }
+    /// Build number: commit count at build time.
+    static var build: String { info["CFBundleVersion"] as? String ?? "0" }
+    /// Output of `git describe --tags --always --dirty` at build time.
+    static var gitDescribe: String { info["QTGitDescribe"] as? String ?? "unbundled build" }
+    /// UTC timestamp of the build.
+    static var buildDate: String { info["QTBuildDate"] as? String ?? "" }
+
+    /// One-line summary, e.g. `0.3.0 (7) v0.3.0-dirty`.
+    static var summary: String { "\(version) (\(build)) \(gitDescribe)" }
+}
+
 /// App delegate handling lifecycle events.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let logger = Logger(subsystem: "com.quicktranslate", category: "AppDelegate")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        logger.info("QuickTranslate launched")
+        logger.info("QuickTranslate \(AppVersion.summary, privacy: .public) launched (built \(AppVersion.buildDate, privacy: .public))")
 
         // Check accessibility on first launch
         if !AXIsProcessTrusted() {

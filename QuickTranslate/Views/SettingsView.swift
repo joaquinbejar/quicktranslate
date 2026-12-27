@@ -1,32 +1,39 @@
 import SwiftUI
 
-/// Settings view for configuring the translation provider, model, API key, and system prompt.
+/// Settings view for configuring providers, their order, models, API keys, and the system prompt.
 struct SettingsView: View {
     @ObservedObject var preferences: UserPreferences
 
+    /// The provider whose settings are shown; independent of which one is the default.
+    @State private var editingProvider: TranslationProvider = .openai
     @State private var apiKeyInput = ""
     @State private var statusMessage = ""
     @State private var statusIsError = false
     @State private var isTesting = false
     @State private var showDeleteConfirmation = false
     @State private var showResetPromptConfirmation = false
+    /// Models fetched from the API, keyed by provider; empty until loaded.
+    @State private var fetchedModels: [TranslationProvider: [String]] = [:]
+    @State private var isLoadingModels = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 providerSection
+                chainSection
                 modelSection
-                apiKeySection
+                credentialsSection
                 promptSection
             }
             .padding(24)
         }
-        .frame(minWidth: 520, minHeight: 560)
+        .frame(minWidth: 560, minHeight: 560)
         .onAppear {
-            loadExistingKey()
+            editingProvider = preferences.selectedProvider
+            providerChanged()
         }
-        .onChange(of: preferences.selectedProvider) { _ in
-            loadExistingKey()
+        .onChange(of: editingProvider) { _ in
+            providerChanged()
         }
     }
 
@@ -38,12 +45,87 @@ struct SettingsView: View {
                 .font(.title2)
                 .fontWeight(.semibold)
 
-            Picker("Provider", selection: $preferences.selectedProvider) {
+            Picker("Provider", selection: $editingProvider) {
                 ForEach(TranslationProvider.allCases, id: \.self) { provider in
                     Text(provider.displayName).tag(provider)
                 }
             }
             .pickerStyle(.segmented)
+
+            HStack(spacing: 12) {
+                if editingProvider == preferences.selectedProvider {
+                    Label("Default provider", systemImage: "star.fill")
+                        .foregroundColor(.accentColor)
+                } else {
+                    Button("Set as Default") {
+                        preferences.makeDefault(editingProvider)
+                    }
+
+                    Toggle("Use as backup", isOn: Binding(
+                        get: { preferences.isBackup(editingProvider) },
+                        set: { preferences.setBackup($0, for: editingProvider) }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
+            }
+            .font(.subheadline)
+        }
+    }
+
+    // MARK: - Provider Order Section
+
+    private var chainSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Provider Order")
+                .font(.headline)
+
+            Text("The default provider is tried first. If it fails, backups are tried in this order.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+            ForEach(Array(preferences.providerChain.enumerated()), id: \.element) { index, provider in
+                HStack(spacing: 8) {
+                    Text("\(index + 1).")
+                        .monospacedDigit()
+                        .foregroundColor(.secondary)
+                    Image(systemName: index == 0 ? "star.fill" : "arrow.turn.down.right")
+                        .foregroundColor(index == 0 ? .accentColor : .secondary)
+                        .frame(width: 16)
+                    Text(provider.displayName)
+                    if provider.supportsModelSelection {
+                        Text(preferences.model(for: provider))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    if index > 0 {
+                        Button {
+                            preferences.moveBackup(provider, by: -1)
+                        } label: {
+                            Image(systemName: "chevron.up")
+                        }
+                        .disabled(index == 1)
+
+                        Button {
+                            preferences.moveBackup(provider, by: 1)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                        }
+                        .disabled(index == preferences.providerChain.count - 1)
+
+                        Button {
+                            preferences.setBackup(false, for: provider)
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .help("Remove from backups")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.subheadline)
+            }
         }
     }
 
@@ -51,35 +133,57 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var modelSection: some View {
-        if preferences.selectedProvider.supportsModelSelection {
+        if editingProvider.supportsModelSelection {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Model")
                     .font(.headline)
 
-                Picker("Model", selection: $preferences.selectedModel) {
-                    ForEach(preferences.selectedProvider.models, id: \.self) { model in
-                        Text(model).tag(model)
+                HStack {
+                    Picker("Model", selection: modelBinding) {
+                        ForEach(availableModels, id: \.self) { model in
+                            Text(model).tag(model)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 300)
+
+                    if editingProvider.hasDynamicModels {
+                        Button("Refresh") {
+                            loadModels()
+                        }
+                        .help("Fetch the current model list from \(editingProvider.displayName)")
+                        if isLoadingModels {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
                 }
-                .pickerStyle(.menu)
-                .frame(maxWidth: 300)
             }
         }
     }
 
-    // MARK: - API Key Section
+    // MARK: - Credentials Section
+
+    @ViewBuilder
+    private var credentialsSection: some View {
+        if editingProvider.requiresApiKey {
+            apiKeySection
+        } else {
+            ollamaServerSection
+        }
+    }
 
     private var apiKeySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(preferences.selectedProvider.displayName) API Key")
+            Text("\(editingProvider.displayName) API Key")
                 .font(.headline)
 
             HStack(spacing: 4) {
                 Text("Get your API key at")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
-                Button(preferences.selectedProvider.apiKeyURL) {
-                    if let url = URL(string: preferences.selectedProvider.apiKeyURL) {
+                Button(editingProvider.apiKeyURL) {
+                    if let url = URL(string: editingProvider.apiKeyURL) {
                         NSWorkspace.shared.open(url)
                     }
                 }
@@ -90,6 +194,14 @@ struct SettingsView: View {
             SecureField("Paste your API key here", text: $apiKeyInput)
                 .textFieldStyle(.roundedBorder)
 
+            if editingProvider == .claude {
+                TextField("Workspace ID (optional, e.g. wrkspc_...)", text: $preferences.anthropicWorkspaceId)
+                    .textFieldStyle(.roundedBorder)
+                Text("Only needed if your key is not scoped to a workspace.")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+
             HStack(spacing: 12) {
                 Button("Save") {
                     saveKey()
@@ -97,7 +209,7 @@ struct SettingsView: View {
                 .disabled(apiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
 
                 Button("Test") {
-                    testKey()
+                    testProvider()
                 }
                 .disabled(apiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty && !keyExists)
 
@@ -113,23 +225,57 @@ struct SettingsView: View {
                         clearKey()
                     }
                 } message: {
-                    Text("This will remove your stored \(preferences.selectedProvider.displayName) API key.")
+                    Text("This will remove your stored \(editingProvider.displayName) API key.")
                 }
             }
 
-            if !statusMessage.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: statusIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
-                        .foregroundColor(statusIsError ? .red : .green)
-                    Text(statusMessage)
-                        .font(.subheadline)
+            statusView
+        }
+    }
+
+    private var ollamaServerSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Ollama Server")
+                .font(.headline)
+
+            Text("URL of the machine running Ollama. No API key is needed.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+
+            TextField("http://localhost:11434", text: $preferences.ollamaHost)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    loadModels()
+                }
+
+            HStack(spacing: 12) {
+                Button("Load Models") {
+                    loadModels()
+                }
+
+                Button("Test") {
+                    testProvider()
                 }
             }
 
-            if isTesting {
-                ProgressView("Testing...")
+            statusView
+        }
+    }
+
+    @ViewBuilder
+    private var statusView: some View {
+        if !statusMessage.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: statusIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundColor(statusIsError ? .red : .green)
+                Text(statusMessage)
                     .font(.subheadline)
             }
+        }
+
+        if isTesting {
+            ProgressView("Testing...")
+                .font(.subheadline)
         }
     }
 
@@ -137,7 +283,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var promptSection: some View {
-        if preferences.selectedProvider.supportsSystemPrompt {
+        if editingProvider.supportsSystemPrompt {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("System Prompt")
@@ -159,7 +305,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("Use `{target_language}` as a placeholder for the target language.")
+                Text("Use `{target_language}` as a placeholder for the target language. Shared by all LLM providers.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
 
@@ -174,12 +320,35 @@ struct SettingsView: View {
 
     // MARK: - Helpers
 
+    private var modelBinding: Binding<String> {
+        Binding(
+            get: { preferences.model(for: editingProvider) },
+            set: { preferences.setModel($0, for: editingProvider) }
+        )
+    }
+
+    /// Models offered in the picker; always includes the current one so the selection stays valid.
+    private var availableModels: [String] {
+        let fetched = fetchedModels[editingProvider] ?? []
+        let base = fetched.isEmpty ? editingProvider.models : fetched
+        let current = preferences.model(for: editingProvider)
+        return base.contains(current) ? base : [current] + base
+    }
+
     private var currentVault: KeychainVault {
-        KeychainVault(serviceIdentifier: preferences.selectedProvider.keychainServiceId)
+        KeychainVault(serviceIdentifier: editingProvider.keychainServiceId)
     }
 
     private var keyExists: Bool {
         (try? currentVault.retrieve()) != nil
+    }
+
+    private func providerChanged() {
+        loadExistingKey()
+        // Ollama needs no key, so its list can always be loaded on open.
+        if editingProvider == .ollama {
+            loadModels()
+        }
     }
 
     private func loadExistingKey() {
@@ -189,6 +358,43 @@ struct SettingsView: View {
             apiKeyInput = ""
         }
         statusMessage = ""
+    }
+
+    private func loadModels() {
+        isLoadingModels = true
+        let provider = editingProvider
+        let host = preferences.resolvedOllamaHost
+        let typedKey = apiKeyInput.trimmingCharacters(in: .whitespaces)
+        let apiKey = typedKey.isEmpty ? (try? currentVault.retrieve()) : typedKey
+        let source = provider == .ollama ? host : provider.displayName
+
+        Task {
+            do {
+                let models = try await LLMTranslator.fetchModels(provider: provider, apiKey: apiKey, ollamaHost: host)
+                await MainActor.run {
+                    fetchedModels[provider] = models
+                    isLoadingModels = false
+                    if models.isEmpty {
+                        statusMessage = "No models found on \(source)."
+                        statusIsError = true
+                    } else {
+                        statusMessage = "Found \(models.count) model(s) on \(source)."
+                        statusIsError = false
+                        // Ollama: pick an installed model if the stored one is not on this server.
+                        if provider == .ollama, !models.contains(preferences.model(for: .ollama)), let first = models.first {
+                            preferences.setModel(first, for: .ollama)
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    fetchedModels[provider] = nil
+                    isLoadingModels = false
+                    statusMessage = "Could not load models from \(source): \(error.localizedDescription)"
+                    statusIsError = true
+                }
+            }
+        }
     }
 
     private func saveKey() {
@@ -204,31 +410,26 @@ struct SettingsView: View {
         }
     }
 
-    private func testKey() {
+    /// Tests only the provider being edited, without falling back to backups.
+    private func testProvider() {
         isTesting = true
         statusMessage = ""
+        let provider = editingProvider
 
         Task {
             do {
-                let keyToTest = apiKeyInput.trimmingCharacters(in: .whitespaces)
-                if !keyToTest.isEmpty {
-                    try currentVault.save(apiKey: keyToTest)
+                if provider.requiresApiKey {
+                    let keyToTest = apiKeyInput.trimmingCharacters(in: .whitespaces)
+                    if !keyToTest.isEmpty {
+                        try currentVault.save(apiKey: keyToTest)
+                    }
                 }
 
-                let translator: TranslationService
-                let provider = preferences.selectedProvider
-
-                switch provider {
-                case .deepl:
-                    translator = DeepLTranslator(keychainVault: currentVault)
-                case .openai, .gemini, .claude:
-                    translator = LLMTranslator(
-                        provider: provider,
-                        model: preferences.selectedModel,
-                        keychainVault: currentVault,
-                        preferences: preferences
-                    )
-                }
+                let translator = TranslatorFactory.make(
+                    provider: provider,
+                    model: preferences.model(for: provider),
+                    preferences: preferences
+                )
 
                 let request = TranslationRequest(sourceText: "Hello", targetLanguage: .spanish)
                 let result = try await translator.translate(request)

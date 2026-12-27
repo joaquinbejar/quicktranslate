@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// Translation backend that uses LLM APIs (OpenAI, Gemini, Claude).
+/// Translation backend that uses LLM APIs (OpenAI, Gemini, Claude, Ollama).
 ///
 /// Reads the selected provider, model, and system prompt from `UserPreferences`
-/// and the API key from `KeychainVault`.
+/// and the API key from `KeychainVault`. Ollama needs no key and uses the configured host.
 final class LLMTranslator: TranslationService {
     private let provider: TranslationProvider
     private let model: String
@@ -16,7 +16,7 @@ final class LLMTranslator: TranslationService {
     /// Creates a new LLM translator.
     ///
     /// - Parameters:
-    ///   - provider: The LLM provider to use (openai, gemini, or claude).
+    ///   - provider: The LLM provider to use (openai, gemini, claude, or ollama).
     ///   - model: The model identifier within the provider.
     ///   - keychainVault: Vault configured with the provider's keychain service ID.
     ///   - preferences: User preferences containing the system prompt.
@@ -41,13 +41,23 @@ final class LLMTranslator: TranslationService {
     /// - Returns: A `TranslationResult` with translated text.
     /// - Throws: A `TranslationError` on failure.
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
-        guard let apiKey = try keychainVault.retrieve() else {
-            logger.error("No API key found for \(self.provider.displayName)")
-            throw TranslationError.noApiKey
+        let apiKey: String
+        if provider.requiresApiKey {
+            guard let storedKey = try keychainVault.retrieve() else {
+                logger.error("No API key found for \(self.provider.displayName)")
+                throw TranslationError.noApiKey
+            }
+            apiKey = storedKey
+        } else {
+            apiKey = ""
         }
 
-        let systemPrompt = await MainActor.run {
-            preferences.resolvedPrompt(for: request.targetLanguage.displayName)
+        let (systemPrompt, workspaceId, ollamaHost) = await MainActor.run {
+            (
+                preferences.resolvedPrompt(for: request.targetLanguage.displayName),
+                preferences.anthropicWorkspaceId.trimmingCharacters(in: .whitespacesAndNewlines),
+                preferences.resolvedOllamaHost
+            )
         }
 
         logger.info("Translating via \(self.provider.displayName) (\(self.model)) to \(request.targetLanguage.displayName)")
@@ -55,7 +65,9 @@ final class LLMTranslator: TranslationService {
         let (urlRequest, _) = try buildRequest(
             apiKey: apiKey,
             systemPrompt: systemPrompt,
-            userText: request.sourceText
+            userText: request.sourceText,
+            workspaceId: workspaceId,
+            ollamaHost: ollamaHost
         )
 
         let responseData: Data
@@ -103,7 +115,9 @@ final class LLMTranslator: TranslationService {
     private func buildRequest(
         apiKey: String,
         systemPrompt: String,
-        userText: String
+        userText: String,
+        workspaceId: String,
+        ollamaHost: String
     ) throws -> (URLRequest, Data) {
         switch provider {
         case .openai:
@@ -111,7 +125,14 @@ final class LLMTranslator: TranslationService {
         case .gemini:
             return try buildGeminiRequest(apiKey: apiKey, systemPrompt: systemPrompt, userText: userText)
         case .claude:
-            return try buildClaudeRequest(apiKey: apiKey, systemPrompt: systemPrompt, userText: userText)
+            return try buildClaudeRequest(
+                apiKey: apiKey,
+                systemPrompt: systemPrompt,
+                userText: userText,
+                workspaceId: workspaceId
+            )
+        case .ollama:
+            return try buildOllamaRequest(host: ollamaHost, systemPrompt: systemPrompt, userText: userText)
         case .deepl:
             fatalError("DeepL should use DeepLTranslator, not LLMTranslator")
         }
@@ -127,14 +148,18 @@ final class LLMTranslator: TranslationService {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userText],
             ],
-            "temperature": 0.3,
         ]
+        // Reasoning models (gpt-5, o-series) reject any temperature other than the default.
+        let isReasoningModel = model.hasPrefix("gpt-5") || model.range(of: "^o[0-9]", options: .regularExpression) != nil
+        if !isReasoningModel {
+            body["temperature"] = 0.3
+        }
 
         let data = try JSONSerialization.data(withJSONObject: body)
         request.httpBody = data
@@ -171,26 +196,150 @@ final class LLMTranslator: TranslationService {
     private func buildClaudeRequest(
         apiKey: String,
         systemPrompt: String,
-        userText: String
+        userText: String,
+        workspaceId: String
     ) throws -> (URLRequest, Data) {
         var request = URLRequest(url: provider.apiURL)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        // Keys not scoped to a workspace must name the workspace explicitly.
+        if !workspaceId.isEmpty {
+            request.setValue(workspaceId, forHTTPHeaderField: "anthropic-workspace-id")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
-            "max_tokens": 4096,
+            "max_tokens": 16000,
             "system": systemPrompt,
             "messages": [
                 ["role": "user", "content": userText]
             ],
+            // Translation needs little reasoning; low effort keeps it fast and cheap.
+            "output_config": ["effort": "low"],
+        ]
+        // If the model declines, let the API retry on a fallback model (not available on Haiku).
+        if !model.contains("haiku") {
+            request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
+            body["fallbacks"] = "default"
+        }
+
+        let data = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = data
+        return (request, data)
+    }
+
+    private func buildOllamaRequest(
+        host: String,
+        systemPrompt: String,
+        userText: String
+    ) throws -> (URLRequest, Data) {
+        guard let url = URL(string: "\(host)/api/chat") else {
+            throw TranslationError.apiError(statusCode: 0, message: "Invalid Ollama server URL: \(host)")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // Local models may need to load into memory before the first answer.
+        request.timeoutInterval = 180
+
+        let body: [String: Any] = [
+            "model": model,
+            "stream": false,
+            // Skip the reasoning phase of thinking models.
+            "think": false,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userText],
+            ],
+            "options": ["temperature": 0.3],
         ]
 
         let data = try JSONSerialization.data(withJSONObject: body)
         request.httpBody = data
         return (request, data)
+    }
+
+    // MARK: - Model Discovery
+
+    /// Lists the models a provider offers, for providers with `hasDynamicModels`.
+    ///
+    /// - Parameters:
+    ///   - provider: OpenAI, Gemini, or Ollama.
+    ///   - apiKey: API key for OpenAI and Gemini; ignored for Ollama.
+    ///   - ollamaHost: Base URL of the Ollama server (e.g. `http://192.168.1.10:11434`).
+    ///   - session: URL session for network requests. Defaults to `.shared`.
+    /// - Returns: Model names usable for text generation, sorted alphabetically.
+    static func fetchModels(
+        provider: TranslationProvider,
+        apiKey: String?,
+        ollamaHost: String,
+        session: URLSession = .shared
+    ) async throws -> [String] {
+        let urlString: String
+        switch provider {
+        case .ollama:
+            urlString = "\(ollamaHost)/api/tags"
+        case .openai:
+            urlString = "https://api.openai.com/v1/models"
+        case .gemini:
+            urlString = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+        case .claude, .deepl:
+            return provider.models
+        }
+        guard let url = URL(string: urlString) else {
+            throw TranslationError.apiError(statusCode: 0, message: "Invalid server URL: \(urlString)")
+        }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        if provider.requiresApiKey {
+            guard let apiKey, !apiKey.isEmpty else { throw TranslationError.noApiKey }
+            if provider == .gemini {
+                request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            } else {
+                request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
+        }
+
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw TranslationError.networkError(underlying: error)
+        }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TranslationError.invalidResponse
+        }
+        guard statusCode == 200 else {
+            let error = json["error"] as? [String: Any]
+            let message = error?["message"] as? String ?? json["error"] as? String ?? "HTTP \(statusCode)"
+            throw TranslationError.apiError(statusCode: statusCode, message: message)
+        }
+
+        let names: [String]
+        switch provider {
+        case .ollama:
+            names = (json["models"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+        case .openai:
+            // The list also holds embeddings, audio and image models; keep chat-capable ones.
+            let excluded = ["audio", "realtime", "tts", "transcribe", "image", "embedding", "search", "moderation"]
+            names = (json["data"] as? [[String: Any]] ?? [])
+                .compactMap { $0["id"] as? String }
+                .filter { id in
+                    (id.hasPrefix("gpt-") || id.range(of: "^o[0-9]", options: .regularExpression) != nil)
+                        && !excluded.contains { id.contains($0) }
+                }
+        case .gemini:
+            names = (json["models"] as? [[String: Any]] ?? [])
+                .filter { ($0["supportedGenerationMethods"] as? [String] ?? []).contains("generateContent") }
+                .compactMap { ($0["name"] as? String)?.replacingOccurrences(of: "models/", with: "") }
+        case .claude, .deepl:
+            names = []
+        }
+        return names.sorted()
     }
 
     // MARK: - Error Extraction
@@ -213,6 +362,10 @@ final class LLMTranslator: TranslationService {
         if let error = json["error"] as? [String: Any], let msg = error["message"] as? String {
             return msg
         }
+        // Ollama: {"error": "..."}
+        if let msg = json["error"] as? String {
+            return msg
+        }
 
         return nil
     }
@@ -232,6 +385,8 @@ final class LLMTranslator: TranslationService {
             return try extractGeminiText(json)
         case .claude:
             return try extractClaudeText(json)
+        case .ollama:
+            return try extractOllamaText(json)
         case .deepl:
             fatalError("DeepL should use DeepLTranslator, not LLMTranslator")
         }
@@ -266,14 +421,41 @@ final class LLMTranslator: TranslationService {
     }
 
     private func extractClaudeText(_ json: [String: Any]) throws -> String {
-        guard
-            let contentArray = json["content"] as? [[String: Any]],
-            let first = contentArray.first,
-            let text = first["text"] as? String
-        else {
+        if json["stop_reason"] as? String == "refusal" {
+            let details = json["stop_details"] as? [String: Any]
+            let explanation = details?["explanation"] as? String ?? "The model declined to translate this text."
+            throw TranslationError.apiError(statusCode: 200, message: explanation)
+        }
+        // Current models may return thinking blocks before the answer; only text blocks matter.
+        guard let contentArray = json["content"] as? [[String: Any]] else {
             logger.error("Failed to parse Claude response")
             throw TranslationError.invalidResponse
         }
+        let text = contentArray
+            .filter { $0["type"] as? String == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+        guard !text.isEmpty else {
+            logger.error("Claude response had no text blocks")
+            throw TranslationError.invalidResponse
+        }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func extractOllamaText(_ json: [String: Any]) throws -> String {
+        guard
+            let message = json["message"] as? [String: Any],
+            let content = message["content"] as? String
+        else {
+            logger.error("Failed to parse Ollama response")
+            throw TranslationError.invalidResponse
+        }
+        // Older servers ignore `think: false` and inline the reasoning in <think> tags.
+        let withoutThinking = content.replacingOccurrences(
+            of: "<think>[\\s\\S]*?</think>",
+            with: "",
+            options: .regularExpression
+        )
+        return withoutThinking.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -64,23 +64,9 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Translation Flow
 
-    /// Builds a `TranslationService` based on current user preferences.
+    /// Builds a `TranslationService` that tries the default provider and then its backups.
     private func buildTranslator() -> TranslationService {
-        let provider = preferences.selectedProvider
-        let model = preferences.selectedModel
-        let vault = KeychainVault(serviceIdentifier: provider.keychainServiceId)
-
-        switch provider {
-        case .deepl:
-            return DeepLTranslator(keychainVault: vault)
-        case .openai, .gemini, .claude:
-            return LLMTranslator(
-                provider: provider,
-                model: model,
-                keychainVault: vault,
-                preferences: preferences
-            )
-        }
+        TranslatorFactory.makeChain(preferences: preferences)
     }
 
     /// Executes the translation flow.
@@ -102,18 +88,24 @@ final class AppCoordinator: ObservableObject {
         do {
             // 1. Save current clipboard
             let savedClipboard = clipboard.save()
+            let changeCountBefore = clipboard.changeCount
 
-            // 2. Simulate Cmd+C to copy selected text
+            // 2. Wait until the user physically releases the hotkey modifiers.
+            //    Posting Cmd+C while Shift is still held makes the target app
+            //    receive Cmd+Shift+C, which is not "Copy" in most apps.
+            await waitForModifiersReleased(timeout: 2.0)
+
+            // 3. Simulate Cmd+C to copy selected text
             simulateCopy()
 
-            // 3. Wait for clipboard to update (150 milliseconds)
-            try await Task.sleep(nanoseconds: 150_000_000)
+            // 4. Wait for the target app to actually write to the pasteboard.
+            //    The change count is the only reliable signal: it moves even when
+            //    the copied text is identical to what was already on the clipboard.
+            let copied = await clipboard.waitForChange(since: changeCountBefore, timeout: 1.0)
 
-            // 4. Read the clipboard
-            guard let selectedText = clipboard.read(), !selectedText.isEmpty,
-                  selectedText != savedClipboard
-            else {
-                logger.warning("No text selected or clipboard unchanged")
+            // 5. Read the clipboard
+            guard copied, let selectedText = clipboard.read(), !selectedText.isEmpty else {
+                logger.warning("No text selected (pasteboard changed: \(copied))")
                 clipboard.restore(savedClipboard)
                 showHUD(text: "No text selected", isError: true)
                 isTranslating = false
@@ -122,7 +114,7 @@ final class AppCoordinator: ObservableObject {
 
             logger.info("Captured text (\(selectedText.count) chars)")
 
-            // 5. Translate using current provider
+            // 6. Translate using the default provider, falling back to backups
             let translator = buildTranslator()
             let request = TranslationRequest(sourceText: selectedText, targetLanguage: targetLanguage)
             let result = try await translator.translate(request)
@@ -169,6 +161,28 @@ final class AppCoordinator: ObservableObject {
     }
 
     // MARK: - CGEvent Simulation
+
+    /// Waits until no modifier key (Cmd, Shift, Option, Control) is physically held.
+    ///
+    /// The translation hotkey is Cmd+Shift+E/S. The event tap fires on key down, so
+    /// the user is still holding Cmd and Shift when the flow starts. If the synthetic
+    /// Cmd+C is posted at that moment, the hardware Shift state is merged into it and
+    /// the target app sees Cmd+Shift+C instead of Copy, so nothing reaches the clipboard.
+    ///
+    /// - Parameter timeout: Maximum time to wait, in seconds. If the modifiers are still
+    ///   held after this, the flow proceeds anyway.
+    private func waitForModifiersReleased(timeout: TimeInterval) async {
+        let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl]
+        let deadline = Date().addingTimeInterval(timeout)
+
+        while !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty {
+            guard Date() < deadline else {
+                logger.warning("Modifier keys still held after \(timeout)s, copying anyway")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
 
     /// Simulates pressing Cmd+C to copy the current selection.
     private func simulateCopy() {

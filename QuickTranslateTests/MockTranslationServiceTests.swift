@@ -68,4 +68,56 @@ final class MockTranslationServiceTests: XCTestCase {
         XCTAssertEqual(mock.translateCallCount, 2)
         XCTAssertEqual(mock.lastRequest?.sourceText, "B")
     }
+
+    func testFallbackUsesBackupWhenDefaultFails() async throws {
+        let primary = MockTranslationService()
+        primary.errorToThrow = TranslationError.rateLimited
+        let backup = MockTranslationService()
+        backup.resultToReturn = TranslationResult(translatedText: "Hola", detectedSourceLanguage: nil)
+
+        let chain = FallbackTranslator(candidates: [
+            .init(label: "primary", service: primary),
+            .init(label: "backup", service: backup),
+        ])
+        let result = try await chain.translate(TranslationRequest(sourceText: "Hello", targetLanguage: .spanish))
+
+        XCTAssertEqual(result.translatedText, "Hola")
+        XCTAssertEqual(primary.translateCallCount, 1)
+        XCTAssertEqual(backup.translateCallCount, 1)
+    }
+
+    func testFallbackSkipsBackupsWhenDefaultSucceeds() async throws {
+        let primary = MockTranslationService()
+        let backup = MockTranslationService()
+
+        let chain = FallbackTranslator(candidates: [
+            .init(label: "primary", service: primary),
+            .init(label: "backup", service: backup),
+        ])
+        _ = try await chain.translate(TranslationRequest(sourceText: "Hello", targetLanguage: .spanish))
+
+        XCTAssertFalse(backup.translateCalled)
+    }
+
+    func testFallbackReportsEveryFailure() async {
+        let primary = MockTranslationService()
+        primary.errorToThrow = TranslationError.rateLimited
+        let backup = MockTranslationService()
+        backup.errorToThrow = TranslationError.noApiKey
+
+        let chain = FallbackTranslator(candidates: [
+            .init(label: "primary", service: primary),
+            .init(label: "backup", service: backup),
+        ])
+        do {
+            _ = try await chain.translate(TranslationRequest(sourceText: "Hello", targetLanguage: .spanish))
+            XCTFail("Expected error")
+        } catch TranslationError.allProvidersFailed(let summary) {
+            XCTAssertTrue(summary.contains("primary"))
+            XCTAssertTrue(summary.contains("backup"))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
 }
+
