@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-27
+
+### Fixed
+- With the popup open, shortcuts that include Escape, such as Force Quit (⌘⌥Esc), reach macOS again.
+
 ## [0.3.11] - 2026-12-27
 
 ### Added

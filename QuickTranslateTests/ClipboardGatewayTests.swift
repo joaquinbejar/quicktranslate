@@ -56,12 +56,13 @@ final class ClipboardGatewayTests: XCTestCase {
     func testWaitUntilStableCoversASecondWrite() async {
         let gateway = ClipboardGateway(pasteboard: makePasteboard())
         gateway.write("first")
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 40_000_000)
-            gateway.write("second")
+        var waits = 0
+        await gateway.waitUntilStable(timeout: 60) { _ in
+            waits += 1
+            if waits == 1 { gateway.write("second") }
         }
-        await gateway.waitUntilStable(for: 0.1, timeout: 2)
         XCTAssertEqual(gateway.read(), "second")
+        XCTAssertEqual(waits, 2, "It must wait again after the second write")
     }
 
     func testReadCopiedTextWaitsForLateText() async {
