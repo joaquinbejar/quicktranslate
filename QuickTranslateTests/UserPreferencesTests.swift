@@ -4,12 +4,13 @@ import XCTest
 /// Tests for UserPreferences.
 final class UserPreferencesTests: XCTestCase {
     private var defaults: UserDefaults!
-    private var suiteName: String!
+    /// One fixed suite: a random name per test leaves a file behind in ~/Library/Preferences.
+    private let suiteName = "com.quicktranslate.tests.preferences"
 
     override func setUp() {
         super.setUp()
-        suiteName = "com.quicktranslate.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
+        defaults.removePersistentDomain(forName: suiteName)
     }
 
     override func tearDown() {

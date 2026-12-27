@@ -110,7 +110,7 @@ final class AppCoordinator: ObservableObject {
             // 2. Copy the selection, then put the user's clipboard back right away:
             //    the translation can take long, or fail.
             guard let selectedText = await captureSelection() else {
-                showHUD(text: "No text selected", isError: true)
+                TranslationHUD.show(text: "No text selected", style: .error)
                 return
             }
 
@@ -119,7 +119,10 @@ final class AppCoordinator: ObservableObject {
             // 3. Translate using the default provider, falling back to backups
             let translator = buildTranslator()
             let request = TranslationRequest(sourceText: selectedText, targetLanguage: targetLanguage)
+            let progress = showProgressIfSlow()
+            defer { progress.cancel() }
             let result = try await translator.translate(request)
+            progress.cancel()
 
             logger.info("Translation complete")
 
@@ -129,8 +132,9 @@ final class AppCoordinator: ObservableObject {
 
             if targetLanguage == .english, sameApp {
                 await pasteOverSelection(result.translatedText)
-                showHUD(text: String(result.translatedText.prefix(80)), isError: false)
+                TranslationHUD.show(text: String(result.translatedText.prefix(80)), style: .success)
             } else {
+                TranslationHUD.dismiss()
                 TranslationPopup.show(
                     originalText: selectedText,
                     translatedText: result.translatedText,
@@ -141,12 +145,21 @@ final class AppCoordinator: ObservableObject {
             let message = error.errorDescription ?? "Unknown translation error"
             logger.error("Translation error: \(message)")
             lastError = message
-            showHUD(text: message, isError: true)
+            TranslationHUD.show(text: message, style: .error)
         } catch {
             let message = "Unexpected error: \(error.localizedDescription)"
             logger.error("\(message)")
             lastError = message
-            showHUD(text: message, isError: true)
+            TranslationHUD.show(text: message, style: .error)
+        }
+    }
+
+    /// Shows a progress HUD if the translation takes over a second (local models can be slow).
+    private func showProgressIfSlow() -> Task<Void, Never> {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            TranslationHUD.show(text: "Translating…", style: .progress)
         }
     }
 
@@ -241,16 +254,5 @@ final class AppCoordinator: ObservableObject {
 
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
-    }
-
-    // MARK: - HUD
-
-    /// Shows a floating HUD notification with the given text.
-    ///
-    /// - Parameters:
-    ///   - text: The text to display.
-    ///   - isError: Whether this is an error message (shows red icon) or success (green checkmark).
-    func showHUD(text: String, isError: Bool) {
-        TranslationHUD.show(text: text, isError: isError)
     }
 }
