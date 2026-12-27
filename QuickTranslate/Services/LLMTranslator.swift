@@ -10,6 +10,7 @@ final class LLMTranslator: TranslationService {
     private let model: String
     private let keychainVault: KeychainVault
     private let preferences: UserPreferences
+    private let apiKeyOverride: String?
     private let session: URLSession
     private let logger = Logger(subsystem: "com.quicktranslate", category: "LLMTranslator")
 
@@ -20,14 +21,17 @@ final class LLMTranslator: TranslationService {
     ///   - model: The model identifier within the provider.
     ///   - keychainVault: Vault configured with the provider's keychain service ID.
     ///   - preferences: User preferences containing the system prompt.
+    ///   - apiKey: Key to use instead of the stored one, or `nil`.
     ///   - session: URL session for network requests. Defaults to `.shared`.
     init(
         provider: TranslationProvider,
         model: String,
         keychainVault: KeychainVault,
         preferences: UserPreferences,
+        apiKey: String? = nil,
         session: URLSession = .shared
     ) {
+        apiKeyOverride = apiKey
         self.provider = provider
         self.model = model
         self.keychainVault = keychainVault
@@ -43,7 +47,7 @@ final class LLMTranslator: TranslationService {
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
         let apiKey: String
         if provider.requiresApiKey {
-            guard let storedKey = try keychainVault.retrieve() else {
+            guard let storedKey = try apiKeyOverride ?? keychainVault.retrieve() else {
                 logger.error("No API key found for \(self.provider.displayName)")
                 throw TranslationError.noApiKey
             }

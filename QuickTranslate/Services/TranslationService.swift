@@ -83,21 +83,25 @@ protocol TranslationService: Sendable {
 /// Builds the translation service for a provider using the current preferences.
 enum TranslatorFactory {
     /// Creates the backend for a single provider.
+    ///
+    /// - Parameter apiKey: Key to use instead of the stored one, to test it before saving.
     static func make(
         provider: TranslationProvider,
         model: String,
-        preferences: UserPreferences
+        preferences: UserPreferences,
+        apiKey: String? = nil
     ) -> TranslationService {
         let vault = KeychainVault(serviceIdentifier: provider.keychainServiceId)
         switch provider {
         case .deepl:
-            return DeepLTranslator(keychainVault: vault)
+            return DeepLTranslator(keychainVault: vault, apiKey: apiKey)
         case .openai, .gemini, .claude, .ollama:
             return LLMTranslator(
                 provider: provider,
                 model: model,
                 keychainVault: vault,
-                preferences: preferences
+                preferences: preferences,
+                apiKey: apiKey
             )
         }
     }

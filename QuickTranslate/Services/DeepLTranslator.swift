@@ -10,6 +10,7 @@ final class DeepLTranslator: TranslationService {
     private static let maxBodyBytes = 128 * 1024
 
     private let keychainVault: KeychainVault
+    private let apiKeyOverride: String?
     private let session: URLSession
     private let logger = Logger(subsystem: "com.quicktranslate", category: "DeepLTranslator")
 
@@ -17,8 +18,10 @@ final class DeepLTranslator: TranslationService {
     ///
     /// - Parameters:
     ///   - keychainVault: Vault from which to retrieve the API key.
+    ///   - apiKey: Key to use instead of the stored one, or `nil`.
     ///   - session: URL session for network requests. Defaults to `.shared`.
-    init(keychainVault: KeychainVault, session: URLSession = .shared) {
+    init(keychainVault: KeychainVault, apiKey: String? = nil, session: URLSession = .shared) {
+        apiKeyOverride = apiKey
         self.keychainVault = keychainVault
         self.session = session
     }
@@ -29,7 +32,7 @@ final class DeepLTranslator: TranslationService {
     /// - Returns: A `TranslationResult` with translated text and detected source language.
     /// - Throws: A `TranslationError` on failure.
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
-        guard let apiKey = try keychainVault.retrieve() else {
+        guard let apiKey = try apiKeyOverride ?? keychainVault.retrieve() else {
             logger.error("No API key found in keychain")
             throw TranslationError.noApiKey
         }

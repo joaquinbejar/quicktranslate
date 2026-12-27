@@ -4,14 +4,16 @@ import XCTest
 /// Tests for UserPreferences.
 final class UserPreferencesTests: XCTestCase {
     private var defaults: UserDefaults!
+    private var suiteName: String!
 
     override func setUp() {
         super.setUp()
-        defaults = UserDefaults(suiteName: "com.quicktranslate.tests.\(UUID().uuidString)")
+        suiteName = "com.quicktranslate.tests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: defaults.volatileDomainNames.first ?? "")
+        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         super.tearDown()
     }
@@ -99,7 +101,7 @@ final class UserPreferencesTests: XCTestCase {
         defaults.set("claude", forKey: "selectedProvider")
         defaults.set("claude-sonnet-4-20250514", forKey: "selectedModel")
         let prefs = UserPreferences(defaults: defaults)
-        XCTAssertEqual(prefs.selectedModel, "claude-opus-5-5")
+        XCTAssertEqual(prefs.selectedModel, "claude-opus-5-6")
     }
 
     func testModelsArePerProvider() {
@@ -116,6 +118,13 @@ final class UserPreferencesTests: XCTestCase {
         let prefs = UserPreferences(defaults: defaults)
         prefs.setModel("qwen3.5:9b", for: .ollama)
         XCTAssertEqual(prefs.model(for: .ollama), "qwen3.5:9b")
+    }
+
+    func testRetiredModelOfDynamicProviderIsNotMigrated() {
+        defaults.set("gemini", forKey: "selectedProvider")
+        defaults.set("gemini-1.5-flash", forKey: "selectedModel")
+        let prefs = UserPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.selectedModel, TranslationProvider.gemini.defaultModel)
     }
 
     func testLegacyModelIsMigrated() {

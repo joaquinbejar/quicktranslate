@@ -31,7 +31,11 @@ enum TranslationProvider: String, CaseIterable, Codable, Sendable {
             return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"]
         case .claude:
             // Fixed list: user-scoped keys (sk-ant-usr-) cannot call GET /v1/models.
-            return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
+            return [
+                "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2",
+                // Previous generation, still served.
+                "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1",
+            ]
         case .deepl:
             return ["default"]
         case .ollama:

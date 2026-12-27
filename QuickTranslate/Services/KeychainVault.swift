@@ -26,7 +26,7 @@ enum KeychainError: Error, LocalizedError {
     }
 }
 
-/// Secure storage for the DeepL API key using macOS Keychain Services.
+/// Secure storage for a provider's API key using macOS Keychain Services.
 final class KeychainVault: Sendable {
     /// The Keychain service identifier used for storing the API key.
     let serviceIdentifier: String
@@ -50,21 +50,20 @@ final class KeychainVault: Sendable {
             throw KeychainError.unexpectedData
         }
 
-        // Delete any existing item first
-        let deleteQuery: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceIdentifier,
         ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceIdentifier,
+        let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
         ]
 
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        // Update in place, so a failure never loses the key already stored.
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { $1 } as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status)
         }
@@ -98,6 +97,16 @@ final class KeychainVault: Sendable {
         }
 
         return string
+    }
+
+    /// Copies a key stored under an older service identifier, if this vault has none.
+    ///
+    /// - Parameter legacyIdentifier: The service identifier used by earlier versions.
+    func adoptKey(from legacyIdentifier: String) throws {
+        guard try retrieve() == nil,
+              let key = try KeychainVault(serviceIdentifier: legacyIdentifier).retrieve()
+        else { return }
+        try save(apiKey: key)
     }
 
     /// Deletes the stored API key from the Keychain.

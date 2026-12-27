@@ -90,8 +90,11 @@ final class UserPreferences: ObservableObject, @unchecked Sendable {
         let provider = TranslationProvider(rawValue: providerRaw) ?? .openai
 
         var models = defaults.dictionary(forKey: Self.providerModelsKey) as? [String: String] ?? [:]
-        // Migrate the single model setting used before per-provider models existed.
-        if models.isEmpty, let legacy = defaults.string(forKey: Self.legacyModelKey) {
+        // Migrate the single model setting used before per-provider models existed,
+        // unless that model has since been dropped from the list.
+        if models.isEmpty, let legacy = defaults.string(forKey: Self.legacyModelKey),
+           provider.models.contains(legacy)
+        {
             models[provider.rawValue] = legacy
         }
 

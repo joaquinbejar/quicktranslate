@@ -58,7 +58,7 @@ final class TranslationProviderTests: XCTestCase {
     }
 
     func testClaudeModelsAreCurrent() {
-        XCTAssertEqual(TranslationProvider.claude.defaultModel, "claude-opus-5-5")
+        XCTAssertEqual(TranslationProvider.claude.defaultModel, "claude-opus-5-6")
         XCTAssertFalse(TranslationProvider.claude.models.contains("claude-sonnet-4-20250514"))
     }
 

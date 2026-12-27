@@ -65,6 +65,19 @@ final class KeychainVaultTests: XCTestCase {
         XCTAssertEqual(retrieved, longKey)
     }
 
+    func testAdoptKeyCopiesOnlyWhenEmpty() throws {
+        let legacy = KeychainVault(serviceIdentifier: "com.quicktranslate.test-legacy")
+        defer { try? legacy.delete() }
+        try legacy.save(apiKey: "old")
+
+        try vault.adoptKey(from: legacy.serviceIdentifier)
+        XCTAssertEqual(try vault.retrieve(), "old")
+
+        try legacy.save(apiKey: "other")
+        try vault.adoptKey(from: legacy.serviceIdentifier)
+        XCTAssertEqual(try vault.retrieve(), "old")
+    }
+
     func testFullCycle() throws {
         try vault.save(apiKey: "cycle-key")
         XCTAssertEqual(try vault.retrieve(), "cycle-key")

@@ -10,6 +10,7 @@ struct QuickTranslateApp: App {
 
     init() {
         let prefs = UserPreferences()
+        Self.adoptLegacyDeepLKey()
         let clipboard = ClipboardGateway()
         let hotkeyManager = HotkeyManager()
 
@@ -21,6 +22,16 @@ struct QuickTranslateApp: App {
 
         _coordinator = StateObject(wrappedValue: coord)
         _preferences = StateObject(wrappedValue: prefs)
+    }
+
+    /// Version 0.1 only supported DeepL and stored its key without a provider suffix.
+    private static func adoptLegacyDeepLKey() {
+        let doneKey = "adoptedLegacyDeepLKey"
+        guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
+        let vault = KeychainVault(serviceIdentifier: TranslationProvider.deepl.keychainServiceId)
+        if (try? vault.adoptKey(from: "com.quicktranslate.api-key")) != nil {
+            UserDefaults.standard.set(true, forKey: doneKey)
+        }
     }
 
     var body: some Scene {

@@ -118,6 +118,22 @@ final class LLMTranslatorTests: XCTestCase {
         XCTAssertEqual(captured?.value(forHTTPHeaderField: "x-goog-api-key"), "secret-key")
     }
 
+    func testKeyUnderTestIsUsedWithoutSavingIt() async throws {
+        var sentKey: String?
+        MockURLProtocol.requestHandler = { request in
+            sentKey = request.value(forHTTPHeaderField: "x-api-key")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"content":[{"type":"text","text":"Hola"}]}"#.utf8))
+        }
+        let translator = LLMTranslator(
+            provider: .claude, model: "m", keychainVault: vault,
+            preferences: UserPreferences(defaults: defaults), apiKey: "typed-key", session: session
+        )
+        _ = try await translator.translate(TranslationRequest(sourceText: "Hello", targetLanguage: .spanish))
+        XCTAssertEqual(sentKey, "typed-key")
+        XCTAssertEqual(try vault.retrieve(), "secret-key")
+    }
+
     func testOuterWhitespaceIsPreserved() async throws {
         let json = #"{"choices":[{"message":{"content":"Hola"}}]}"#
         let text = try await translate(.openai, json: json, source: "  Hello\n\n")

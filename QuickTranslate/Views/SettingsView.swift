@@ -15,6 +15,8 @@ struct SettingsView: View {
     /// Models fetched from the API, keyed by provider; empty until loaded.
     @State private var fetchedModels: [TranslationProvider: [String]] = [:]
     @State private var isLoadingModels = false
+    @State private var modelsTask: Task<Void, Never>?
+    @State private var testTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -206,12 +208,12 @@ struct SettingsView: View {
                 Button("Save") {
                     saveKey()
                 }
-                .disabled(apiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Button("Test") {
                     testProvider()
                 }
-                .disabled(apiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty && !keyExists)
+                .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !keyExists)
 
                 Spacer()
 
@@ -344,6 +346,11 @@ struct SettingsView: View {
     }
 
     private func providerChanged() {
+        // Results of the previous provider must not show up under this one.
+        modelsTask?.cancel()
+        testTask?.cancel()
+        isLoadingModels = false
+        isTesting = false
         loadExistingKey()
         // Ollama needs no key, so its list can always be loaded on open.
         if editingProvider == .ollama {
@@ -352,53 +359,65 @@ struct SettingsView: View {
     }
 
     private func loadExistingKey() {
-        if let key = try? currentVault.retrieve() {
-            apiKeyInput = key
-        } else {
-            apiKeyInput = ""
-        }
+        apiKeyInput = ""
         statusMessage = ""
+        guard editingProvider.requiresApiKey else { return }
+        do {
+            apiKeyInput = try currentVault.retrieve() ?? ""
+        } catch {
+            statusMessage = "Could not read the saved key: \(error.localizedDescription)"
+            statusIsError = true
+        }
     }
 
     private func loadModels() {
+        modelsTask?.cancel()
         isLoadingModels = true
         let provider = editingProvider
         let host = preferences.resolvedOllamaHost
-        let typedKey = apiKeyInput.trimmingCharacters(in: .whitespaces)
-        let apiKey = typedKey.isEmpty ? (try? currentVault.retrieve()) : typedKey
+        let typedKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = provider == .ollama ? host : provider.displayName
 
-        Task {
+        modelsTask = Task { @MainActor in
+            let result: Result<[String], Error>
             do {
-                let models = try await LLMTranslator.fetchModels(provider: provider, apiKey: apiKey, ollamaHost: host)
-                await MainActor.run {
-                    fetchedModels[provider] = models
-                    isLoadingModels = false
-                    if models.isEmpty {
-                        statusMessage = "No models found on \(source)."
-                        statusIsError = true
-                    } else {
-                        statusMessage = "Found \(models.count) model(s) on \(source)."
-                        statusIsError = false
-                        // Ollama: pick an installed model if the stored one is not on this server.
-                        if provider == .ollama, !models.contains(preferences.model(for: .ollama)), let first = models.first {
-                            preferences.setModel(first, for: .ollama)
-                        }
-                    }
-                }
+                result = .success(try await LLMTranslator.fetchModels(
+                    provider: provider, apiKey: typedKey, ollamaHost: host
+                ))
             } catch {
-                await MainActor.run {
-                    fetchedModels[provider] = nil
-                    isLoadingModels = false
-                    statusMessage = "Could not load models from \(source): \(error.localizedDescription)"
-                    statusIsError = true
-                }
+                result = .failure(error)
             }
+            guard !Task.isCancelled else { return }
+            isLoadingModels = false
+            // The address was edited while loading: this list belongs to another server.
+            guard provider != .ollama || host == preferences.resolvedOllamaHost else { return }
+            showModels(result, for: provider, source: source)
+        }
+    }
+
+    private func showModels(_ result: Result<[String], Error>, for provider: TranslationProvider, source: String) {
+        switch result {
+        case .success(let models) where models.isEmpty:
+            fetchedModels[provider] = nil
+            statusMessage = "No models found on \(source)."
+            statusIsError = true
+        case .success(let models):
+            fetchedModels[provider] = models
+            statusMessage = "Found \(models.count) model(s) on \(source)."
+            statusIsError = false
+            // Ollama: pick an installed model if the stored one is not on this server.
+            if provider == .ollama, !models.contains(preferences.model(for: .ollama)), let first = models.first {
+                preferences.setModel(first, for: .ollama)
+            }
+        case .failure(let error):
+            fetchedModels[provider] = nil
+            statusMessage = "Could not load models from \(source): \(error.localizedDescription)"
+            statusIsError = true
         }
     }
 
     private func saveKey() {
-        let trimmed = apiKeyInput.trimmingCharacters(in: .whitespaces)
+        let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
             try currentVault.save(apiKey: trimmed)
@@ -410,42 +429,39 @@ struct SettingsView: View {
         }
     }
 
-    /// Tests only the provider being edited, without falling back to backups.
+    /// Tests only the provider being edited, without falling back to backups or saving the key.
     private func testProvider() {
+        testTask?.cancel()
         isTesting = true
         statusMessage = ""
         let provider = editingProvider
+        let typedKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isUnsaved = provider.requiresApiKey && !typedKey.isEmpty && typedKey != (try? currentVault.retrieve())
 
-        Task {
+        let translator = TranslatorFactory.make(
+            provider: provider,
+            model: preferences.model(for: provider),
+            preferences: preferences,
+            apiKey: typedKey.isEmpty ? nil : typedKey
+        )
+
+        testTask = Task { @MainActor in
+            let message: String
+            let isError: Bool
             do {
-                if provider.requiresApiKey {
-                    let keyToTest = apiKeyInput.trimmingCharacters(in: .whitespaces)
-                    if !keyToTest.isEmpty {
-                        try currentVault.save(apiKey: keyToTest)
-                    }
-                }
-
-                let translator = TranslatorFactory.make(
-                    provider: provider,
-                    model: preferences.model(for: provider),
-                    preferences: preferences
-                )
-
                 let request = TranslationRequest(sourceText: "Hello", targetLanguage: .spanish)
                 let result = try await translator.translate(request)
-
-                await MainActor.run {
-                    statusMessage = "Test passed! \"Hello\" → \"\(result.translatedText)\""
-                    statusIsError = false
-                    isTesting = false
-                }
+                message = "Test passed: \"Hello\" → \"\(result.translatedText)\"."
+                    + (isUnsaved ? " Click Save to keep this key." : "")
+                isError = false
             } catch {
-                await MainActor.run {
-                    statusMessage = "Test failed: \(error.localizedDescription)"
-                    statusIsError = true
-                    isTesting = false
-                }
+                message = "Test failed: \(error.localizedDescription)"
+                isError = true
             }
+            guard !Task.isCancelled else { return }
+            statusMessage = message
+            statusIsError = isError
+            isTesting = false
         }
     }
 
