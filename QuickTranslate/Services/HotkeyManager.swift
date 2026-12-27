@@ -11,11 +11,25 @@ final class HotkeyManager {
     static let kVKE: Int64 = 14
     /// Virtual keycode for the S key.
     static let kVKS: Int64 = 1
+    /// Virtual keycode for the Escape key.
+    static let kVKEscape: Int64 = 53
 
     /// Callback fired when a translation hotkey is pressed (key down).
     var onTranslationRequested: ((TargetLanguage) -> Void)?
     /// Callback fired when the translation hotkey is released (key up or modifier released).
     var onHotkeyReleased: (() -> Void)?
+    /// Callback fired on the main thread when Escape is pressed while `capturesEscape` is on.
+    var onEscape: (() -> Void)?
+
+    /// Whether Escape is taken from the frontmost app, to close the popup without giving
+    /// it keyboard focus. Read from the event tap thread.
+    var capturesEscape: Bool {
+        get { escapeLock.withLock { $0 } }
+        set { escapeLock.withLock { $0 = newValue } }
+    }
+
+    private let escapeLock = OSAllocatedUnfairLock(initialState: false)
+
     /// The language for the currently held hotkey, or `nil` if no hotkey is held.
     private(set) var activeHotkey: TargetLanguage?
 
@@ -45,12 +59,15 @@ final class HotkeyManager {
 
     // MARK: - Public Methods
 
-    /// Starts the event tap unless it is already running or permission is missing.
+    /// Starts the event tap once Accessibility is granted, and stops it if it is revoked.
     ///
-    /// Safe to call repeatedly, so callers can retry until the user grants Accessibility.
+    /// Safe to call repeatedly from the main thread.
     func startIfPossible() {
-        guard !isRunning else { return }
-        startEventTap()
+        if isRunning, !isAccessibilityGranted {
+            stopEventTap()
+        } else if !isRunning {
+            startEventTap()
+        }
     }
 
     /// Prompts the user to grant Accessibility permission by opening System Settings.
@@ -132,9 +149,19 @@ final class HotkeyManager {
     fileprivate func reenableTap() {
         // A key up may have been missed while disabled and would block the next press.
         activeHotkey = nil
-        guard let tap = eventTap else { return }
+        // Without permission it cannot be enabled; the next permission check stops it.
+        guard let tap = eventTap, isAccessibilityGranted else { return }
         CGEvent.tapEnable(tap: tap, enable: true)
         logger.warning("Event tap was disabled by the system, re-enabled")
+    }
+
+    /// Called from the C callback for Escape.
+    ///
+    /// - Returns: `true` if the key was used and must not reach the frontmost app.
+    fileprivate func handleEscape() -> Bool {
+        guard capturesEscape else { return false }
+        DispatchQueue.main.async { [weak self] in self?.onEscape?() }
+        return true
     }
 
     /// Called from the C callback when a matching hotkey is pressed.
@@ -182,6 +209,9 @@ private func hotkeyCallback(
 
     switch type {
     case .keyDown:
+        if keyCode == HotkeyManager.kVKEscape, manager.handleEscape() {
+            return nil
+        }
         // Other combinations (Cmd+Shift+Option+S...) belong to the frontmost app.
         guard hasCmd, hasShift, !flags.contains(.maskAlternate), !flags.contains(.maskControl) else {
             return Unmanaged.passUnretained(event)

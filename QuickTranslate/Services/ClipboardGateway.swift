@@ -72,6 +72,21 @@ final class ClipboardGateway {
         }
     }
 
+    /// Waits until the pasteboard stops changing: some apps write twice for one copy.
+    ///
+    /// - Parameters:
+    ///   - interval: How long it must stay unchanged, in seconds.
+    ///   - timeout: Maximum time to wait, in seconds.
+    func waitUntilStable(for interval: TimeInterval = 0.06, timeout: TimeInterval = 0.4) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = changeCount
+        while Date() < deadline {
+            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            if changeCount == last { return }
+            last = changeCount
+        }
+    }
+
     /// Writes a string to the clipboard, clearing previous contents.
     ///
     /// - Parameter text: The text to place on the clipboard.

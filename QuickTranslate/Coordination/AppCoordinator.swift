@@ -47,10 +47,18 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
-        // Permission is often granted after launch, so retry until the hotkeys are live.
+        // Escape closes the popup through the event tap, so the popup needs no focus.
+        self.hotkeyManager.onEscape = {
+            MainActor.assumeIsolated { TranslationPopup.dismiss() }
+        }
+        TranslationPopup.onVisibilityChange = { [weak hotkeyManager] isVisible in
+            hotkeyManager?.capturesEscape = isVisible
+        }
+
+        // Permission is often granted after launch, and can be revoked at any time.
         Task { [weak self] in
-            while let self, !self.checkAccessibility() {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            while let isRunning = self?.checkAccessibility() {
+                try? await Task.sleep(nanoseconds: isRunning ? 10_000_000_000 : 2_000_000_000)
             }
         }
     }
@@ -100,7 +108,9 @@ final class AppCoordinator: ObservableObject {
         logger.info("Starting translation to \(targetLanguage.displayName) via \(self.preferences.selectedProvider.displayName)")
 
         do {
-            let sourceApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            // An open popup could hold the focus and receive the copy.
+            TranslationPopup.dismiss(animated: false)
+            let source = PasteTarget.current()
 
             // 1. Wait until the user physically releases the hotkey modifiers.
             //    Posting Cmd+C while Shift is still held makes the target app
@@ -126,11 +136,10 @@ final class AppCoordinator: ObservableObject {
 
             logger.info("Translation complete")
 
-            // 4. Deliver it. Never paste into an app the user switched to meanwhile.
+            // 4. Deliver it. Never paste into an app or field the user moved to meanwhile.
             await waitForModifiersReleased(timeout: 2.0)
-            let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == sourceApp
 
-            if targetLanguage == .english, sameApp {
+            if targetLanguage == .english, source.matches(PasteTarget.current()) {
                 await pasteOverSelection(result.translatedText)
                 TranslationHUD.show(text: String(result.translatedText.prefix(80)), style: .success)
             } else {
@@ -178,6 +187,7 @@ final class AppCoordinator: ObservableObject {
             return nil
         }
         let text = await clipboard.readCopiedText(timeout: 0.3)
+        await clipboard.waitUntilStable()
         clipboard.restore(savedClipboard, ifUnchangedSince: clipboard.changeCount)
 
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -254,5 +264,35 @@ final class AppCoordinator: ObservableObject {
 
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
+    }
+}
+
+/// The app and text field that will receive a paste.
+struct PasteTarget {
+    let processIdentifier: pid_t?
+    /// The focused control, or `nil` if the app does not expose it through Accessibility.
+    let focusedElement: AXUIElement?
+
+    /// Whether both are the same place, as far as Accessibility can tell.
+    func matches(_ other: PasteTarget) -> Bool {
+        guard processIdentifier == other.processIdentifier else { return false }
+        guard let focusedElement, let otherElement = other.focusedElement else { return true }
+        return CFEqual(focusedElement, otherElement)
+    }
+
+    /// The place that currently has keyboard focus.
+    @MainActor
+    static func current() -> PasteTarget {
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        guard let pid else { return PasteTarget(processIdentifier: nil, focusedElement: nil) }
+
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3) // A hung app must not freeze this one.
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return PasteTarget(processIdentifier: pid, focusedElement: nil)
+        }
+        return PasteTarget(processIdentifier: pid, focusedElement: (value as! AXUIElement))
     }
 }

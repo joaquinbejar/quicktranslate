@@ -10,7 +10,12 @@ final class TranslationPopup {
     private static var currentWindow: NSPanel?
     private static var eventMonitors: [Any] = []
 
-    /// Borderless panels refuse keyboard focus by default, which would disable Escape.
+    /// Called when the popup appears (`true`) or closes (`false`).
+    static var onVisibilityChange: ((Bool) -> Void)?
+
+    /// Borderless panels refuse keyboard focus by default, which would disable copying a
+    /// part of the text. It only takes focus when its text is clicked, never on showing:
+    /// the user may be typing in another window.
     private final class KeyablePanel: NSPanel {
         override var canBecomeKey: Bool { true }
     }
@@ -60,6 +65,7 @@ final class TranslationPopup {
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .transient]
         panel.ignoresMouseEvents = false
+        panel.becomesKeyOnlyIfNeeded = true
         panel.contentView = hostingView
 
         // Position near mouse cursor, slightly above and to the right
@@ -92,8 +98,7 @@ final class TranslationPopup {
             panel.animator().alphaValue = 1.0
         }
 
-        // Key without activating the app, so Escape and Cmd+C reach the popup.
-        panel.makeKey()
+        onVisibilityChange?(true)
 
         let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
         let monitors = [
@@ -134,13 +139,20 @@ final class TranslationPopup {
         }
     }
 
-    /// Dismisses the current popup with a fade-out animation.
-    static func dismiss() {
+    /// Dismisses the current popup.
+    ///
+    /// - Parameter animated: Pass `false` to give keyboard focus back at once.
+    static func dismiss(animated: Bool = true) {
         eventMonitors.forEach(NSEvent.removeMonitor)
         eventMonitors = []
 
         guard let panel = currentWindow else { return }
         currentWindow = nil
+        onVisibilityChange?(false)
+        guard animated else {
+            panel.orderOut(nil)
+            return
+        }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
             panel.animator().alphaValue = 0.0
