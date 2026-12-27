@@ -13,6 +13,12 @@ enum TranslationError: Error, LocalizedError {
     case rateLimited
     /// The selected text exceeds the maximum allowed length.
     case textTooLong
+    /// The provider rejected the API key.
+    case invalidApiKey
+    /// The account has no quota or credit left.
+    case quotaExceeded
+    /// The provider stopped before finishing, so the translation is incomplete.
+    case truncatedResponse
     /// The API returned an error with a specific message.
     case apiError(statusCode: Int, message: String)
     /// The default provider and every backup failed.
@@ -22,10 +28,16 @@ enum TranslationError: Error, LocalizedError {
         switch self {
         case .noApiKey:
             return "No API key configured. Open Settings to add your API key."
-        case .networkError:
-            return "Network error. Check your internet connection."
+        case .networkError(let underlying):
+            return Self.describe(underlying)
         case .invalidResponse:
-            return "Translation failed. Please try again."
+            return "The provider returned no usable translation."
+        case .invalidApiKey:
+            return "The API key was rejected. Check it in Settings."
+        case .quotaExceeded:
+            return "The account has no quota left. Check its plan or billing."
+        case .truncatedResponse:
+            return "The translation was cut off. Select less text and try again."
         case .rateLimited:
             return "Too many requests. Please wait a moment."
         case .textTooLong:
@@ -33,7 +45,27 @@ enum TranslationError: Error, LocalizedError {
         case .apiError(let statusCode, let message):
             return "API error (\(statusCode)): \(message)"
         case .allProvidersFailed(let summary):
-            return "All providers failed. \(summary)"
+            return "All providers failed.\n\(summary)"
+        }
+    }
+
+    /// Explains a network failure, which for a local server is rarely the internet connection.
+    private static func describe(_ error: Error) -> String {
+        guard let urlError = error as? URLError else {
+            return "Network error: \(error.localizedDescription)"
+        }
+        let host = urlError.failingURL?.host ?? "the server"
+        switch urlError.code {
+        case .notConnectedToInternet:
+            return "No internet connection."
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return "Could not connect to \(host). Check that it is running and the address is right."
+        case .timedOut:
+            return "\(host) did not answer in time."
+        case .appTransportSecurityRequiresSecureConnection:
+            return "macOS blocks unencrypted http to \(host). Use https or a local network address."
+        default:
+            return "Network error: \(urlError.localizedDescription)"
         }
     }
 }
@@ -123,7 +155,7 @@ final class FallbackTranslator: TranslationService {
         }
         let summary = failures
             .map { "\($0.label): \($0.error.localizedDescription)" }
-            .joined(separator: "; ")
+            .joined(separator: "\n")
         throw TranslationError.allProvidersFailed(summary: summary)
     }
 }

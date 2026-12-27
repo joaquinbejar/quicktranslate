@@ -111,7 +111,7 @@ final class DeepLTranslatorTests: XCTestCase {
         }
     }
 
-    func testTextTooLongResponse() async throws {
+    func testQuotaExceededResponse() async throws {
         try vault.save(apiKey: "test-key")
 
         MockURLProtocol.requestHandler = { request in
@@ -128,12 +128,12 @@ final class DeepLTranslatorTests: XCTestCase {
 
         do {
             _ = try await translator.translate(request)
-            XCTFail("Expected TranslationError.textTooLong")
+            XCTFail("Expected TranslationError.quotaExceeded")
         } catch let error as TranslationError {
-            if case .textTooLong = error {
+            if case .quotaExceeded = error {
                 // Expected
             } else {
-                XCTFail("Expected .textTooLong, got \(error)")
+                XCTFail("Expected .quotaExceeded, got \(error)")
             }
         } catch {
             XCTFail("Unexpected error type: \(error)")
@@ -234,6 +234,35 @@ final class DeepLTranslatorTests: XCTestCase {
     }
 
     // MARK: - Request Verification
+
+    func testLongTextIsRejectedInsteadOfCut() async throws {
+        try vault.save(apiKey: "test-key")
+        MockURLProtocol.requestHandler = { _ in
+            XCTFail("Nothing should be sent")
+            throw URLError(.unknown)
+        }
+        let request = TranslationRequest(sourceText: String(repeating: "a", count: 200_000), targetLanguage: .spanish)
+        do {
+            _ = try await translator.translate(request)
+            XCTFail("Expected TranslationError.textTooLong")
+        } catch TranslationError.textTooLong {
+            // Expected
+        }
+    }
+
+    func testHostDependsOnKeyType() async throws {
+        for (key, host) in [("abc:fx", "api-free.deepl.com"), ("abc", "api.deepl.com")] {
+            try vault.save(apiKey: key)
+            var capturedHost: String?
+            MockURLProtocol.requestHandler = { request in
+                capturedHost = request.url?.host
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data(#"{"translations":[{"text":"Hola"}]}"#.utf8))
+            }
+            _ = try await translator.translate(TranslationRequest(sourceText: "Hello", targetLanguage: .spanish))
+            XCTAssertEqual(capturedHost, host)
+        }
+    }
 
     func testRequestContainsCorrectHeaders() async throws {
         try vault.save(apiKey: "my-secret-key")
